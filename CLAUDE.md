@@ -35,7 +35,7 @@ The tool is **defensive by design**: detect when actual workflow differs from ex
 
 ### Packaging
 - **Pacman**: `packaging/PKGBUILD` in-repo, built by [tatara](https://github.com/agrahamlincoln/tatara)
-- **Homebrew**: `agrahamlincoln/homebrew-katazuke` (expected at `~/projects/homebrew-katazuke`)
+- **Homebrew**: `agrahamlincoln/homebrew-katazuke` (cloned next to this repo, at `../homebrew-katazuke`, where `scripts/post-release.sh` looks for it)
 
 `tatara release` handles the full workflow: version detection, tagging, GitHub release, pacman packaging, and then runs the post-release hook (`scripts/post-release.sh`) which cross-compiles binaries and updates the Homebrew formula.
 
