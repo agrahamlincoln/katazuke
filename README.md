@@ -44,17 +44,21 @@ makepkg -si
 
 **Note**: This is a personal package, not published to the official AUR.
 
+### Requirements
+
+- git 2.38 or later
+- The `gh` CLI, logged in, or a token in `KATAZUKE_GITHUB_TOKEN`. Without GitHub access katazuke still works, but it cannot detect squash-merged branches, check pull requests, or find archived repositories.
+
 ## Features
 
 - **Branch Cleanup**: Identify and remove merged branches across all repos
+- **Stale Branch Detection**: Find branches with no commits in the last N days, grouped by how safe they are to delete
 - **Archive Detection**: Find and remove archived/defunct repository checkouts via GitHub API
 - **Directory Audit**: Detect non-git directories in your projects folder with size/content summary
 - **Sync Automation**: Keep repositories up-to-date with smart conflict detection
 - **Safe Operations**: Interactive prompts with justification before any deletion, dry-run mode
+- **Worktree Aware**: Understands linked worktrees (see [Worktrees](#worktrees))
 - **Configuration**: YAML config file with environment variable overrides
-
-**Planned**:
-- Stale branch detection (abandoned branches with no recent commits)
 
 ## Usage
 
@@ -100,7 +104,19 @@ sync:
   auto_stash: true
 ```
 
-All options can be overridden via environment variables prefixed with `KATAZUKE_` (e.g., `KATAZUKE_SYNC_STRATEGY=ff-only`). GitHub authentication uses `gh` CLI config, or falls back to `GITHUB_TOKEN` / `GH_TOKEN`.
+All options can be overridden via environment variables prefixed with `KATAZUKE_` (e.g., `KATAZUKE_SYNC_STRATEGY=ff-only`). GitHub authentication uses `gh` CLI config, then `KATAZUKE_GITHUB_TOKEN`, then `GITHUB_TOKEN` / `GH_TOKEN`.
+
+## Worktrees
+
+katazuke treats a linked worktree (`git worktree add`) as part of the repository it came from, wherever it lives:
+
+- **Scanning**: a worktree next to its repository in the projects directory is not scanned as a repository of its own. A worktree inside the repository does not make the main checkout count as dirty.
+- **Sync**: when the default branch is checked out in a worktree, the main checkout cannot switch to it, so `sync` updates the default branch in that worktree instead. It skips the repository, with the reason, when that worktree is locked or has uncommitted changes.
+- **Branch cleanup**: `branches --merged` offers a merged branch checked out in a clean, unlocked worktree together with the worktree, and removes the worktree before the branch. git refuses the removal if the worktree has changed since the scan. Branches in locked or changed worktrees are not offered, and neither are stale branches still checked out.
+- **Missing worktrees**: when a worktree's directory is gone, katazuke prunes git's record of it before deleting its branch, or when it holds the default branch during `sync`.
+- **Audit**: the dashboard lists worktrees holding work found nowhere else: uncommitted files, or commits that no remote and no other branch has.
+
+katazuke never removes a locked worktree. Lock a worktree (`git worktree lock`) to keep katazuke away from it.
 
 ## Workflow Context
 
