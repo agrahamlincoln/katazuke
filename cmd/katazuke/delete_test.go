@@ -54,6 +54,10 @@ func gitIn(t *testing.T, dir string, args ...string) {
 
 func TestDeleteBranches(t *testing.T) {
 	setStdoutProfile(t, colorprofile.NoTTY)
+	// Translated git messages must not change the outcome. LANGUAGE only
+	// applies under a non-C locale; without one this runs in English.
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	t.Setenv("LANGUAGE", "de")
 
 	repo := helpers.NewTestRepo(t, "repo")
 	bare := filepath.Join(t.TempDir(), "origin.git")

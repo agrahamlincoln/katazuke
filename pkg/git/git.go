@@ -14,12 +14,20 @@ import (
 	"time"
 )
 
-// run wraps git command execution with consistent error formatting and output trimming.
-func run(repoPath string, args ...string) (string, error) {
+// command builds a git command run in dir. Git must never wait on the
+// terminal for credentials: katazuke runs it across many repos in
+// parallel, so a prompt would stall the run behind a progress line.
+func command(dir string, args ...string) *exec.Cmd {
 	// #nosec G204 - all git args are controlled by internal callers
 	cmd := exec.Command("git", args...)
-	cmd.Dir = repoPath
-	out, err := cmd.Output()
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	return cmd
+}
+
+// run wraps git command execution with consistent error formatting and output trimming.
+func run(repoPath string, args ...string) (string, error) {
+	out, err := command(repoPath, args...).Output()
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return "", fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, exitErr.Stderr)
@@ -38,9 +46,7 @@ func TopLevel(path string) (string, error) {
 
 // IsRepo returns true if the given path is inside a git repository.
 func IsRepo(path string) bool {
-	// #nosec G204 - path is a filesystem path, not user input
-	cmd := exec.Command("git", "-C", path, "rev-parse", "--git-dir")
-	return cmd.Run() == nil
+	return command("", "-C", path, "rev-parse", "--git-dir").Run() == nil
 }
 
 // CurrentBranch returns the name of the currently checked-out branch.
@@ -207,6 +213,20 @@ func DeleteLocalBranch(repoPath, branch string, force bool) error {
 	return err
 }
 
+// RemoteBranchExists asks the remote itself, not the local remote-tracking
+// refs, whether it has the branch.
+func RemoteBranchExists(repoPath, remote, branch string) (bool, error) {
+	_, err := run(repoPath, "ls-remote", "--exit-code", "--heads", remote, "refs/heads/"+branch)
+	if err == nil {
+		return true, nil
+	}
+	// --exit-code makes a missing ref exit 2, apart from other failures.
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 2 {
+		return false, nil
+	}
+	return false, err
+}
+
 // DeleteRemoteBranch deletes a branch on the given remote.
 func DeleteRemoteBranch(repoPath, remote, branch string) error {
 	_, err := run(repoPath, "push", remote, "--delete", branch)
@@ -306,10 +326,7 @@ func StashCreate(repoPath string) (string, error) {
 // Requires git 2.38 or later for merge-tree --write-tree.
 func WouldConflict(repoPath, ours, theirs string) (bool, error) {
 	// run discards stdout on failure, and this exit status needs it.
-	// #nosec G204 - refs are controlled by internal callers
-	cmd := exec.Command("git", "merge-tree", "--write-tree", ours, theirs)
-	cmd.Dir = repoPath
-	out, err := cmd.Output()
+	out, err := command(repoPath, "merge-tree", "--write-tree", ours, theirs).Output()
 	if err == nil {
 		return false, nil
 	}
@@ -360,10 +377,7 @@ func MergeBase(repoPath, ref1, ref2 string) (string, error) {
 // references. It returns the merge output, whether conflicts were detected, and any error.
 // This is a read-only operation that does not modify the working tree.
 func MergeTree(repoPath, base, local, remote string) (mergeOutput string, conflicted bool, err error) {
-	// #nosec G204 - git refs are controlled by internal callers
-	cmd := exec.Command("git", "merge-tree", base, local, remote)
-	cmd.Dir = repoPath
-	out, err := cmd.CombinedOutput()
+	out, err := command(repoPath, "merge-tree", base, local, remote).CombinedOutput()
 	output := strings.TrimSpace(string(out))
 	if err != nil {
 		// merge-tree exits non-zero on conflicts in some versions

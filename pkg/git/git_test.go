@@ -1,10 +1,13 @@
 package git_test
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -961,4 +964,47 @@ func gitCmd(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", args...) // #nosec G204 -- test-controlled git arguments
 	cmd.Dir = dir
 	return cmd
+}
+
+// A sync across hundreds of repos must not stop to ask for credentials;
+// git should fail the fetch and move on.
+func TestFetchNeverPromptsForCredentials(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	repo := helpers.NewTestRepo(t, "needs-auth")
+	repo.AddRemote("origin", srv.URL+"/repo.git")
+
+	err := git.Fetch(repo.Path, "origin")
+	if err == nil {
+		t.Fatal("expected fetch to fail without credentials")
+	}
+	if !strings.Contains(err.Error(), "terminal prompts disabled") {
+		t.Errorf("git should be told not to prompt; got: %v", err)
+	}
+}
+
+func TestRemoteBranchExists(t *testing.T) {
+	repo := helpers.NewTestRepo(t, "remote-exists")
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	if out, err := gitCmd(repo.Path, "init", "--bare", "-b", "main", bare).CombinedOutput(); err != nil {
+		t.Fatalf("init bare: %v\n%s", err, out)
+	}
+	repo.AddRemote("origin", bare)
+	repo.Push("origin", "main")
+	repo.AddRemote("broken", filepath.Join(t.TempDir(), "missing.git"))
+
+	if got, err := git.RemoteBranchExists(repo.Path, "origin", "main"); err != nil || !got {
+		t.Errorf("main: got %v, %v; want true, nil", got, err)
+	}
+	if got, err := git.RemoteBranchExists(repo.Path, "origin", "nope"); err != nil || got {
+		t.Errorf("nope: got %v, %v; want false, nil", got, err)
+	}
+	if _, err := git.RemoteBranchExists(repo.Path, "broken", "main"); err == nil {
+		t.Error("unreachable remote: want an error, not a missing branch")
+	}
 }

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/alecthomas/kong"
 	"github.com/charmbracelet/colorprofile"
 
 	"github.com/agrahamlincoln/katazuke/internal/sync"
@@ -40,5 +42,26 @@ func TestSyncTally(t *testing.T) {
 	}
 	if got, want := tally.summary(true), "Synced 2, up-to-date 2, switched 1, skipped 1, failed 1 (dry run)"; got != want {
 		t.Errorf("dry-run summary = %q, want %q", got, want)
+	}
+}
+
+func TestSyncRejectsMalformedPattern(t *testing.T) {
+	parse := func(args ...string) error {
+		var cli CLI
+		parser, err := kong.New(&cli)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = parser.Parse(args)
+		return err
+	}
+	if err := parse("sync", "--pattern", "web-["); err == nil || !strings.Contains(err.Error(), "web-[") {
+		t.Errorf("malformed pattern: err = %v, want an error naming the pattern", err)
+	}
+	if err := parse("sync", "--pattern", "web-*"); err != nil {
+		t.Errorf("valid pattern rejected: %v", err)
+	}
+	if err := parse("sync"); err != nil {
+		t.Errorf("no pattern rejected: %v", err)
 	}
 }

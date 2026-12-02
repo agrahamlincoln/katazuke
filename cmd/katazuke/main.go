@@ -374,7 +374,7 @@ func deleteRemoteBranch(b branchToDelete) (deleted, ok bool) {
 	case err == nil:
 		fmt.Printf("  %s %s: %s (remote)\n", green.Sprint("[deleted]"), b.repoName, b.branch)
 		return true, true
-	case isRemoteRefNotFound(err):
+	case remoteAlreadyGone(b):
 		fmt.Printf("  %s %s: %s (remote already deleted)\n", yellow.Sprint("[skip]"), b.repoName, b.branch)
 		return false, true
 	default:
@@ -840,11 +840,12 @@ func promptForStaleRemoteDeletion(selected []branches.StaleBranch) (bool, error)
 	return deleteRemote, nil
 }
 
-// isRemoteRefNotFound returns true if the error indicates the remote
-// branch has already been deleted. This matches against git's error
-// message text, which could vary across locales or git versions.
-func isRemoteRefNotFound(err error) bool {
-	return strings.Contains(err.Error(), "remote ref does not exist")
+// remoteAlreadyGone reports whether a failed remote delete failed because
+// the branch no longer exists there. It asks the remote rather than
+// parsing git's error, which is translated and varies between versions.
+func remoteAlreadyGone(b branchToDelete) bool {
+	exists, err := git.RemoteBranchExists(b.repoPath, "origin", b.branch)
+	return err == nil && !exists
 }
 
 // safeToDeleteRemote returns true if the branch can safely have its remote

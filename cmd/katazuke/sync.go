@@ -92,6 +92,15 @@ func (c *SyncCmd) Run(globals *CLI) error {
 	return nil
 }
 
+// Validate rejects a malformed --pattern before any repository is scanned,
+// so it is not mistaken for a pattern that matches nothing.
+func (c *SyncCmd) Validate() error {
+	if _, err := filepath.Match(c.Pattern, ""); err != nil {
+		return fmt.Errorf("invalid --pattern %q: %w", c.Pattern, err)
+	}
+	return nil
+}
+
 // flags lists the command-line flags in effect, for the metrics log.
 func (c *SyncCmd) flags(globals *CLI) []string {
 	var flags []string
