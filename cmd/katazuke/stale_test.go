@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"unicode/utf8"
 
 	"github.com/agrahamlincoln/katazuke/internal/branches"
 )
@@ -85,6 +86,31 @@ func TestCategorizeStaleBranches(t *testing.T) {
 			total := len(safe) + len(automation) + len(review)
 			if total != len(tt.input) {
 				t.Errorf("total categorized: got %d, want %d", total, len(tt.input))
+			}
+		})
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{name: "short ascii", in: "fix bug", max: 10, want: "fix bug"},
+		{name: "exact length", in: "0123456789", max: 10, want: "0123456789"},
+		{name: "long ascii", in: "0123456789abc", max: 10, want: "0123456..."},
+		{name: "multi-byte not split", in: "修正修正修正修正修正修正", max: 10, want: "修正修正修正修..."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := truncate(tt.in, tt.max)
+			if got != tt.want {
+				t.Errorf("truncate(%q, %d) = %q, want %q", tt.in, tt.max, got, tt.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("truncate(%q, %d) = %q, not valid UTF-8", tt.in, tt.max, got)
 			}
 		})
 	}

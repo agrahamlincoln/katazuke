@@ -2,6 +2,8 @@ version: "2"
 
 run:
   timeout: 5m
+  build-tags:
+    - e2e
 
 linters:
   enable:
@@ -35,6 +37,51 @@ linters:
     - prealloc
     - nilnil
 
+  settings:
+    govet:
+      enable:
+        - shadow
+
+    gocyclo:
+      min-complexity: 15
+
+    gosec:
+      excludes:
+        - G104  # Unchecked errors
+
+    revive:
+      rules:
+        - name: exported
+          severity: warning
+          disabled: false
+        - name: package-comments
+          severity: warning
+          disabled: false
+        - name: var-naming
+          severity: warning
+          disabled: false
+        - name: indent-error-flow
+          severity: warning
+          disabled: false
+        - name: error-return
+          severity: warning
+          disabled: false
+        - name: error-naming
+          severity: warning
+          disabled: false
+
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - performance
+        - style
+      disabled-checks:
+        - unnecessaryBlock
+        # Copies of 80-650 bytes are noise next to the git subprocess each
+        # operation runs, and lipgloss.Style is a value type by design.
+        - hugeParam
+        - rangeValCopy
+
   exclusions:
     rules:
       # Internal packages named metrics, scanner, sync shadow stdlib names.
@@ -42,47 +89,11 @@ linters:
       - linters:
           - revive
         text: "avoid package names that conflict with Go standard library"
-
-linters-settings:
-  govet:
-    enable:
-      - shadow
-
-  gocyclo:
-    min-complexity: 15
-
-  gosec:
-    excludes:
-      - G104  # Unchecked errors
-
-  revive:
-    rules:
-      - name: exported
-        severity: warning
-        disabled: false
-      - name: package-comments
-        severity: warning
-        disabled: false
-      - name: var-naming
-        severity: warning
-        disabled: false
-      - name: indent-error-flow
-        severity: warning
-        disabled: false
-      - name: error-return
-        severity: warning
-        disabled: false
-      - name: error-naming
-        severity: warning
-        disabled: false
-
-  gocritic:
-    enabled-tags:
-      - diagnostic
-      - performance
-      - style
-    disabled-checks:
-      - unnecessaryBlock
+      # E2E tests exec the katazuke binary they just built.
+      - path: test/e2e/
+        linters:
+          - gosec
+        text: "G204:"
 
 formatters:
   enable:
@@ -94,8 +105,5 @@ formatters:
         - github.com/agrahamlincoln/katazuke
 
 issues:
-  exclude-use-default: false
   max-issues-per-linter: 0
   max-same-issues: 0
-  exclude-dirs:
-    - test/mocks

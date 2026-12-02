@@ -39,13 +39,11 @@ func Run[T any, R any](items []T, workers int, fn func(T) R, onResult func(compl
 
 	var wg sync.WaitGroup
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for item := range jobs {
 				resultsCh <- fn(item)
 			}
-		}()
+		})
 	}
 
 	// Send all jobs.

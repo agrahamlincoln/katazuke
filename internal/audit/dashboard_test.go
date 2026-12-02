@@ -125,7 +125,7 @@ func TestAnalyzeRepoHealth(t *testing.T) {
 	// Dirty repo (uncommitted changes).
 	dirtyRepo := filepath.Join(root, "dirty-repo")
 	initGitRepo(t, dirtyRepo)
-	if err := os.WriteFile(filepath.Join(dirtyRepo, "dirty.txt"), []byte("uncommitted"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dirtyRepo, "dirty.txt"), []byte("uncommitted"), 0o600); err != nil {
 		t.Fatalf("write dirty file: %v", err)
 	}
 
@@ -200,7 +200,7 @@ func TestAnalyzeRepoHealth_Conflicted(t *testing.T) {
 
 	// Place a rebase-merge sentinel directory to simulate mid-rebase.
 	gitDir := filepath.Join(repo, ".git")
-	if err := os.MkdirAll(filepath.Join(gitDir, "rebase-merge"), 0750); err != nil {
+	if err := os.MkdirAll(filepath.Join(gitDir, "rebase-merge"), 0o750); err != nil {
 		t.Fatalf("create rebase-merge dir: %v", err)
 	}
 

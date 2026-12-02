@@ -26,18 +26,7 @@ func (c *SyncCmd) Run(globals *CLI) error {
 
 	ml := metrics.NewOrNil()
 	defer func() { _ = ml.Close() }()
-
-	var flags []string
-	if globals.DryRun {
-		flags = append(flags, "--dry-run")
-	}
-	if globals.Verbose {
-		flags = append(flags, "--verbose")
-	}
-	if c.Pattern != "" {
-		flags = append(flags, fmt.Sprintf("--pattern=%s", c.Pattern))
-	}
-	_ = ml.LogCommand("sync", flags)
+	_ = ml.LogCommand("sync", c.flags(globals))
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -70,7 +59,6 @@ func (c *SyncCmd) Run(globals *CLI) error {
 		AutoStash:          cfg.Sync.AutoStash,
 		SwitchMergedBranch: cfg.Sync.SwitchMergedBranch,
 		DryRun:             globals.DryRun,
-		Verbose:            globals.Verbose,
 	}
 
 	workers := cfg.Workers
@@ -81,36 +69,14 @@ func (c *SyncCmd) Run(globals *CLI) error {
 	detector := merge.NewDetector(merge.RealGitChecker{}, gh)
 	gitOps := sync.NewRealGitOps(detector)
 
-	var synced, skipped, failed, switched, upToDate int
+	var tally syncTally
 	syncStart := time.Now()
 
 	sync.All(repoPaths, opts, gitOps, workers, func(completed, total int, r sync.Result) {
-		remaining := total - completed
-
 		// Clear the status line, print result, redraw status.
 		fmt.Print(clearLine)
-		switch r.Status {
-		case sync.Synced:
-			synced++
-			if r.Message != "" {
-				fmt.Printf("  %s %s: %s\n", green.Sprint("[synced]"), r.RepoName, r.Message)
-			} else {
-				fmt.Printf("  %s %s\n", green.Sprint("[synced]"), r.RepoName)
-			}
-		case sync.UpToDate:
-			upToDate++
-		case sync.Switched:
-			switched++
-			fmt.Printf("  %s %s: %s\n", green.Sprint("[switched]"), r.RepoName, r.Message)
-		case sync.Skipped:
-			skipped++
-			fmt.Printf("  %s %s: %s\n", yellow.Sprint("[skip]"), r.RepoName, r.Message)
-		case sync.Failed:
-			failed++
-			fmt.Printf("  %s %s: %s\n", red.Sprint("[fail]"), r.RepoName, r.Message)
-		}
-
-		if remaining > 0 {
+		tally.record(r)
+		if remaining := total - completed; remaining > 0 {
 			fmt.Printf("%s  %s %d remaining...",
 				clearLine, dim.Sprintf("[%d/%d]", completed, total),
 				remaining)
@@ -122,12 +88,63 @@ func (c *SyncCmd) Run(globals *CLI) error {
 	// Clear final status line.
 	fmt.Print(clearLine)
 	fmt.Println()
-	summary := fmt.Sprintf("Synced %d, up-to-date %d, switched %d, skipped %d, failed %d", synced, upToDate, switched, skipped, failed)
-	if globals.DryRun {
-		summary += " (dry run)"
-	}
-	fmt.Println(bold.Sprint(summary))
+	fmt.Println(bold.Sprint(tally.summary(globals.DryRun)))
 	return nil
+}
+
+// flags lists the command-line flags in effect, for the metrics log.
+func (c *SyncCmd) flags(globals *CLI) []string {
+	var flags []string
+	if globals.DryRun {
+		flags = append(flags, "--dry-run")
+	}
+	if globals.Verbose {
+		flags = append(flags, "--verbose")
+	}
+	if c.Pattern != "" {
+		flags = append(flags, fmt.Sprintf("--pattern=%s", c.Pattern))
+	}
+	return flags
+}
+
+// syncTally counts sync results by status as they arrive.
+type syncTally struct {
+	synced, upToDate, switched, skipped, failed int
+}
+
+// record counts r and prints its result line. Up-to-date repos print
+// nothing, to keep the output to repos that changed or need attention.
+func (t *syncTally) record(r sync.Result) {
+	switch r.Status {
+	case sync.Synced:
+		t.synced++
+		if r.Message != "" {
+			fmt.Printf("  %s %s: %s\n", green.Sprint("[synced]"), r.RepoName, r.Message)
+		} else {
+			fmt.Printf("  %s %s\n", green.Sprint("[synced]"), r.RepoName)
+		}
+	case sync.UpToDate:
+		t.upToDate++
+	case sync.Switched:
+		t.switched++
+		fmt.Printf("  %s %s: %s\n", green.Sprint("[switched]"), r.RepoName, r.Message)
+	case sync.Skipped:
+		t.skipped++
+		fmt.Printf("  %s %s: %s\n", yellow.Sprint("[skip]"), r.RepoName, r.Message)
+	case sync.Failed:
+		t.failed++
+		fmt.Printf("  %s %s: %s\n", red.Sprint("[fail]"), r.RepoName, r.Message)
+	}
+}
+
+// summary returns the closing totals line.
+func (t *syncTally) summary(dryRun bool) string {
+	s := fmt.Sprintf("Synced %d, up-to-date %d, switched %d, skipped %d, failed %d",
+		t.synced, t.upToDate, t.switched, t.skipped, t.failed)
+	if dryRun {
+		s += " (dry run)"
+	}
+	return s
 }
 
 // filterByPattern filters repository paths by matching the base name against

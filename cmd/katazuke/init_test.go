@@ -14,7 +14,7 @@ import (
 // initRepo creates a bare-minimum git repo at the given path.
 func initRepo(t *testing.T, path string) {
 	t.Helper()
-	if err := os.MkdirAll(path, 0750); err != nil {
+	if err := os.MkdirAll(path, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("git", "init", "-b", "main")
@@ -38,14 +38,14 @@ func TestClassifyChildren(t *testing.T) {
 
 	// Create group dir with repos inside.
 	workDir := filepath.Join(root, "work")
-	if err := os.MkdirAll(workDir, 0750); err != nil {
+	if err := os.MkdirAll(workDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	initRepo(t, filepath.Join(workDir, "project-a"))
 	initRepo(t, filepath.Join(workDir, "project-b"))
 
 	// Create plain dir with no repos.
-	if err := os.MkdirAll(filepath.Join(root, "downloads"), 0750); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "downloads"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 
@@ -190,14 +190,14 @@ func TestGenerateIndex_RoundTrip(t *testing.T) {
 	// and katazuke is a top-level repo.
 	initRepo(t, filepath.Join(root, "katazuke"))
 	workDir := filepath.Join(root, "work")
-	if err := os.MkdirAll(workDir, 0750); err != nil {
+	if err := os.MkdirAll(workDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	initRepo(t, filepath.Join(workDir, "proj-a"))
 	initRepo(t, filepath.Join(workDir, "proj-b"))
 
 	archiveDir := filepath.Join(root, "archive")
-	if err := os.MkdirAll(archiveDir, 0750); err != nil {
+	if err := os.MkdirAll(archiveDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	initRepo(t, filepath.Join(archiveDir, "old-proj"))
@@ -207,7 +207,7 @@ func TestGenerateIndex_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".katazuke"), yamlBytes, 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(root, ".katazuke"), yamlBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 

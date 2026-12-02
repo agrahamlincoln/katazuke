@@ -43,7 +43,7 @@ func (r *RealGitOps) HasRemote(repoPath, remote string) bool {
 }
 
 // Pull pulls from the default remote using the given strategy.
-func (r *RealGitOps) Pull(repoPath string, strategy string) error {
+func (r *RealGitOps) Pull(repoPath, strategy string) error {
 	return git.Pull(repoPath, strategy)
 }
 
@@ -60,18 +60,18 @@ func (r *RealGitOps) Checkout(repoPath, branch string) error {
 }
 
 // MergeBase returns the best common ancestor commit between two refs.
-func (r *RealGitOps) MergeBase(repoPath string, ref1, ref2 string) (string, error) {
+func (r *RealGitOps) MergeBase(repoPath, ref1, ref2 string) (string, error) {
 	return git.MergeBase(repoPath, ref1, ref2)
 }
 
 // MergeTree performs a three-way merge-tree simulation.
-func (r *RealGitOps) MergeTree(repoPath string, base, local, remote string) (string, bool, error) {
+func (r *RealGitOps) MergeTree(repoPath, base, local, remote string) (mergeOutput string, conflicted bool, err error) {
 	return git.MergeTree(repoPath, base, local, remote)
 }
 
 // StashPush stashes working tree changes with the given message.
 // It returns true if a stash entry was actually created.
-func (r *RealGitOps) StashPush(repoPath string, message string) (bool, error) {
+func (r *RealGitOps) StashPush(repoPath, message string) (bool, error) {
 	return git.StashPush(repoPath, message)
 }
 

@@ -27,7 +27,7 @@ func (m *mockChecker) IsArchived(owner, repo string) (bool, error) {
 // initRepoWithRemote creates a git repo at path with a GitHub remote.
 func initRepoWithRemote(t *testing.T, path, remoteURL string) {
 	t.Helper()
-	if err := os.MkdirAll(path, 0750); err != nil {
+	if err := os.MkdirAll(path, 0o750); err != nil {
 		t.Fatalf("mkdir %s: %v", path, err)
 	}
 	gitInit(t, path)
@@ -39,7 +39,7 @@ func initRepoWithRemote(t *testing.T, path, remoteURL string) {
 // initRepoNoRemote creates a git repo at path without a remote.
 func initRepoNoRemote(t *testing.T, path string) {
 	t.Helper()
-	if err := os.MkdirAll(path, 0750); err != nil {
+	if err := os.MkdirAll(path, 0o750); err != nil {
 		t.Fatalf("mkdir %s: %v", path, err)
 	}
 	gitInit(t, path)
@@ -77,7 +77,7 @@ func TestFindArchived(t *testing.T) {
 	// Archived repo with dirty working tree.
 	archivedDirty := filepath.Join(root, "archived-dirty")
 	initRepoWithRemote(t, archivedDirty, "git@github.com:owner/archived-dirty.git")
-	if err := os.WriteFile(filepath.Join(archivedDirty, "uncommitted.txt"), []byte("dirty"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(archivedDirty, "uncommitted.txt"), []byte("dirty"), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
 

@@ -56,12 +56,12 @@ func TestLoadFromFile(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
 	configDir := filepath.Join(dir, "katazuke")
-	if err := os.MkdirAll(configDir, 0750); err != nil {
+	if err := os.MkdirAll(configDir, 0o750); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(
 		"projects_dir: /custom/path\nstale_threshold_days: 60\nexclude_patterns:\n  - vendor\n  - node_modules\n",
-	), 0600); err != nil {
+	), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -122,12 +122,12 @@ func TestSyncConfigFromFile(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
 	configDir := filepath.Join(dir, "katazuke")
-	if err := os.MkdirAll(configDir, 0750); err != nil {
+	if err := os.MkdirAll(configDir, 0o750); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(
 		"sync:\n  strategy: ff-only\n  skip_dirty: true\n  auto_stash: false\n  switch_merged_branch: false\n  workers: 8\n",
-	), 0600); err != nil {
+	), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -186,12 +186,12 @@ func TestInvalidSyncStrategy(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
 	configDir := filepath.Join(dir, "katazuke")
-	if err := os.MkdirAll(configDir, 0750); err != nil {
+	if err := os.MkdirAll(configDir, 0o750); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(
 		"sync:\n  strategy: yolo\n",
-	), 0600); err != nil {
+	), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -222,12 +222,12 @@ func TestTopLevelWorkersFromFile(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
 	configDir := filepath.Join(dir, "katazuke")
-	if err := os.MkdirAll(configDir, 0750); err != nil {
+	if err := os.MkdirAll(configDir, 0o750); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(
 		"workers: 12\n",
-	), 0600); err != nil {
+	), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -245,13 +245,13 @@ func TestWorkersBackwardCompat(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
 	configDir := filepath.Join(dir, "katazuke")
-	if err := os.MkdirAll(configDir, 0750); err != nil {
+	if err := os.MkdirAll(configDir, 0o750); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	// Old-style config: only sync.workers set.
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(
 		"sync:\n  workers: 10\n",
-	), 0600); err != nil {
+	), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -269,13 +269,13 @@ func TestWorkersPrecedence(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", dir)
 
 	configDir := filepath.Join(dir, "katazuke")
-	if err := os.MkdirAll(configDir, 0750); err != nil {
+	if err := os.MkdirAll(configDir, 0o750); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	// Both set: top-level should win.
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(
 		"workers: 6\nsync:\n  workers: 10\n",
-	), 0600); err != nil {
+	), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -298,11 +298,11 @@ func TestWorkersPrecedenceEdgeCase(t *testing.T) {
 	defaultWorkers := Defaults().Workers
 
 	configDir := filepath.Join(dir, "katazuke")
-	if err := os.MkdirAll(configDir, 0750); err != nil {
+	if err := os.MkdirAll(configDir, 0o750); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	yaml := fmt.Sprintf("workers: %d\nsync:\n  workers: 10\n", defaultWorkers)
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(yaml), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(yaml), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -369,5 +369,68 @@ func TestExpandHome(t *testing.T) {
 	got = ExpandHome("/absolute/path")
 	if got != "/absolute/path" {
 		t.Errorf("expected /absolute/path, got %s", got)
+	}
+}
+
+func TestApplyEnvIgnoresInvalidValues(t *testing.T) {
+	base := Config{
+		StaleThresholdDays: 30,
+		Workers:            8,
+		Sync:               SyncConfig{SkipDirty: true, AutoStash: true, SwitchMergedBranch: true, Workers: 8},
+	}
+	for _, bad := range []string{"abc", "0", "-5"} {
+		t.Run("int "+bad, func(t *testing.T) {
+			t.Setenv("KATAZUKE_STALE_THRESHOLD_DAYS", bad)
+			t.Setenv("KATAZUKE_WORKERS", bad)
+			t.Setenv("KATAZUKE_SYNC_WORKERS", bad)
+			cfg := base
+			applyEnv(&cfg)
+			if cfg.StaleThresholdDays != 30 || cfg.Workers != 8 || cfg.Sync.Workers != 8 {
+				t.Errorf("%q changed ints: %+v", bad, cfg)
+			}
+		})
+	}
+	t.Run("bool", func(t *testing.T) {
+		t.Setenv("KATAZUKE_SYNC_SKIP_DIRTY", "maybe")
+		t.Setenv("KATAZUKE_SYNC_AUTO_STASH", "maybe")
+		t.Setenv("KATAZUKE_SYNC_SWITCH_MERGED_BRANCH", "maybe")
+		cfg := base
+		applyEnv(&cfg)
+		if cfg.Sync != base.Sync {
+			t.Errorf("invalid bools changed sync config: %+v", cfg.Sync)
+		}
+	})
+}
+
+func TestApplyEnvTokenPrecedence(t *testing.T) {
+	tests := []struct {
+		name, file, katazuke, github, gh, want string
+	}{
+		{name: "file token beats GITHUB_TOKEN", file: "file", github: "gh1", gh: "gh2", want: "file"},
+		{name: "KATAZUKE_GITHUB_TOKEN beats file", file: "file", katazuke: "kz", github: "gh1", want: "kz"},
+		{name: "GITHUB_TOKEN beats GH_TOKEN", github: "gh1", gh: "gh2", want: "gh1"},
+		{name: "GH_TOKEN last", gh: "gh2", want: "gh2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("KATAZUKE_GITHUB_TOKEN", tt.katazuke)
+			t.Setenv("GITHUB_TOKEN", tt.github)
+			t.Setenv("GH_TOKEN", tt.gh)
+			cfg := Config{GithubToken: tt.file}
+			applyEnv(&cfg)
+			if cfg.GithubToken != tt.want {
+				t.Errorf("GithubToken = %q, want %q", cfg.GithubToken, tt.want)
+			}
+		})
+	}
+}
+
+func TestApplyEnvWorkersBothSet(t *testing.T) {
+	t.Setenv("KATAZUKE_SYNC_WORKERS", "4")
+	t.Setenv("KATAZUKE_WORKERS", "12")
+	cfg := Config{Workers: 8, Sync: SyncConfig{Workers: 8}}
+	applyEnv(&cfg)
+	if cfg.Workers != 12 || cfg.Sync.Workers != 4 {
+		t.Errorf("Workers = %d, Sync.Workers = %d; want 12, 4", cfg.Workers, cfg.Sync.Workers)
 	}
 }

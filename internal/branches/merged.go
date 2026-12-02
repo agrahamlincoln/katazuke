@@ -142,46 +142,8 @@ func EnrichMergeMethod(merged []MergedBranch, resolver MergeMethodResolver, work
 }
 
 func findMergedInRepo(repoPath string, detector *merge.Detector) []MergedBranch {
-	repoName := filepath.Base(repoPath)
-
-	defaultBranch, err := git.DefaultBranch(repoPath)
-	if err != nil {
-		slog.Warn("skipping repo: could not determine default branch",
-			"repo", repoName, "error", err)
-		return nil
-	}
-
-	currentBranch, err := git.CurrentBranch(repoPath)
-	if err != nil {
-		slog.Warn("skipping repo: could not determine current branch",
-			"repo", repoName, "error", err)
-		return nil
-	}
-
-	if currentBranch == "" {
-		slog.Debug("repo has detached HEAD, no branch to exclude", "repo", repoName)
-	}
-
-	allBranches, err := git.ListBranches(repoPath)
-	if err != nil {
-		slog.Warn("skipping repo: could not list branches",
-			"repo", repoName, "error", err)
-		return nil
-	}
-
-	// Filter out default and current branches before passing to the detector
-	// to avoid unnecessary API calls for branches we'd discard anyway.
-	candidates := make([]string, 0, len(allBranches))
-	for _, b := range allBranches {
-		if b != defaultBranch && b != currentBranch {
-			candidates = append(candidates, b)
-		}
-	}
-
-	detected, err := detector.MergedBranches(repoPath, defaultBranch, candidates)
-	if err != nil {
-		slog.Warn("skipping repo: could not list merged branches",
-			"repo", repoName, "error", err)
+	scan, ok := scanRepoBranches(repoPath, detector)
+	if !ok {
 		return nil
 	}
 
@@ -189,26 +151,26 @@ func findMergedInRepo(repoPath string, detector *merge.Detector) []MergedBranch 
 	// branches since git branch --merged is not filtered by the
 	// candidates list. Exclude them here as a safety net.
 	var results []MergedBranch
-	for _, d := range detected {
-		if d.Name == defaultBranch || d.Name == currentBranch {
+	for _, d := range scan.merged {
+		if d.Name == scan.defaultBranch || d.Name == scan.currentBranch {
 			continue
 		}
 
 		commitDate, err := git.CommitDate(repoPath, d.Name)
 		if err != nil {
 			slog.Warn("could not get commit date, using zero time",
-				"repo", repoName, "branch", d.Name, "error", err)
+				"repo", scan.name, "branch", d.Name, "error", err)
 		}
 
 		hasRemote, err := git.HasRemoteBranch(repoPath, "origin", d.Name)
 		if err != nil {
 			slog.Debug("could not check remote branch",
-				"repo", repoName, "branch", d.Name, "error", err)
+				"repo", scan.name, "branch", d.Name, "error", err)
 		}
 
 		results = append(results, MergedBranch{
 			RepoPath:       repoPath,
-			RepoName:       repoName,
+			RepoName:       scan.name,
 			Branch:         d.Name,
 			LastCommit:     commitDate,
 			HasRemote:      hasRemote,
@@ -220,6 +182,66 @@ func findMergedInRepo(repoPath string, detector *merge.Detector) []MergedBranch 
 	}
 
 	return results
+}
+
+// repoBranchScan is the branch state that merged and stale detection both
+// start from.
+type repoBranchScan struct {
+	name          string
+	defaultBranch string
+	currentBranch string // empty on a detached HEAD
+	candidates    []string
+	merged        []merge.DetectedBranch
+}
+
+// scanRepoBranches resolves a repo's default and current branch, lists the
+// other local branches as candidates, and runs merge detection on them.
+// It logs and returns false when the repo should be skipped.
+func scanRepoBranches(repoPath string, detector *merge.Detector) (repoBranchScan, bool) {
+	scan := repoBranchScan{name: filepath.Base(repoPath)}
+
+	var err error
+	scan.defaultBranch, err = git.DefaultBranch(repoPath)
+	if err != nil {
+		slog.Warn("skipping repo: could not determine default branch",
+			"repo", scan.name, "error", err)
+		return scan, false
+	}
+
+	scan.currentBranch, err = git.CurrentBranch(repoPath)
+	if err != nil {
+		slog.Warn("skipping repo: could not determine current branch",
+			"repo", scan.name, "error", err)
+		return scan, false
+	}
+
+	if scan.currentBranch == "" {
+		slog.Debug("repo has detached HEAD, no branch to exclude", "repo", scan.name)
+	}
+
+	allBranches, err := git.ListBranches(repoPath)
+	if err != nil {
+		slog.Warn("skipping repo: could not list branches",
+			"repo", scan.name, "error", err)
+		return scan, false
+	}
+
+	// Filter out default and current branches before passing to the detector
+	// to avoid unnecessary API calls for branches we'd discard anyway.
+	scan.candidates = make([]string, 0, len(allBranches))
+	for _, b := range allBranches {
+		if b != scan.defaultBranch && b != scan.currentBranch {
+			scan.candidates = append(scan.candidates, b)
+		}
+	}
+
+	scan.merged, err = detector.MergedBranches(repoPath, scan.defaultBranch, scan.candidates)
+	if err != nil {
+		slog.Warn("skipping repo: could not list merged branches",
+			"repo", scan.name, "error", err)
+		return scan, false
+	}
+	return scan, true
 }
 
 // Label returns a display string for the merged branch in the form "repo: branch".

@@ -3,7 +3,9 @@
 package scanner
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,7 +140,7 @@ func scanFlat(dir string, opts Options, repos *[]string) error {
 func LoadIndex(dir string) (IndexFile, bool, error) {
 	path := filepath.Clean(filepath.Join(dir, ".katazuke"))
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return IndexFile{}, false, nil
 	}
 	if err != nil {
@@ -146,7 +148,7 @@ func LoadIndex(dir string) (IndexFile, bool, error) {
 	}
 
 	// Empty file is valid (treated as empty groups/ignores).
-	if len(strings.TrimSpace(string(data))) == 0 {
+	if strings.TrimSpace(string(data)) == "" {
 		return IndexFile{}, true, nil
 	}
 

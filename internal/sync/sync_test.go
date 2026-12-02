@@ -81,40 +81,40 @@ func (m *mockGitOps) HasRemote(_, _ string) bool {
 	return m.hasRemote
 }
 
-func (m *mockGitOps) Pull(_ string, strategy string) error {
+func (m *mockGitOps) Pull(_, strategy string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pullCalls = append(m.pullCalls, strategy)
 	return m.pullErr
 }
 
-func (m *mockGitOps) IsMerged(_ string, branch, base string) (bool, error) {
+func (m *mockGitOps) IsMerged(_, branch, base string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.isMergedCalls = append(m.isMergedCalls, branch+":"+base)
 	return m.isMerged, m.isMergedErr
 }
 
-func (m *mockGitOps) Checkout(_ string, branch string) error {
+func (m *mockGitOps) Checkout(_, branch string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.checkoutCalls = append(m.checkoutCalls, branch)
 	return m.checkoutErr
 }
 
-func (m *mockGitOps) MergeBase(_ string, _, _ string) (string, error) {
+func (m *mockGitOps) MergeBase(_, _, _ string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.mergeBase, m.mergeBaseErr
 }
 
-func (m *mockGitOps) MergeTree(_ string, _, _, _ string) (string, bool, error) {
+func (m *mockGitOps) MergeTree(_, _, _, _ string) (mergeOutput string, conflicted bool, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.mergeTreeOut, m.mergeTreeConfl, m.mergeTreeErr
 }
 
-func (m *mockGitOps) StashPush(_ string, message string) (bool, error) {
+func (m *mockGitOps) StashPush(_, message string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stashPushCalls = append(m.stashPushCalls, message)
@@ -142,7 +142,7 @@ func (m *mockGitOps) MergeAbort(_ string) error {
 	return m.mergeAbortErr
 }
 
-func (m *mockGitOps) RevListCount(_ string, spec string) (int, error) {
+func (m *mockGitOps) RevListCount(_, spec string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.revListCountCalls = append(m.revListCountCalls, spec)

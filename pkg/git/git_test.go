@@ -24,7 +24,7 @@ func TestTopLevel(t *testing.T) {
 
 	// A subdirectory should still return the repo root.
 	subdir := filepath.Join(repo.Path, "subdir")
-	if err := os.MkdirAll(subdir, 0750); err != nil {
+	if err = os.MkdirAll(subdir, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	got, err = git.TopLevel(subdir)
@@ -242,14 +242,14 @@ func TestDeleteLocalBranch(t *testing.T) {
 
 // setupRemotePair creates a bare "remote" repo and a clone that uses it as origin.
 // Returns the clone path and the bare remote path.
-func setupRemotePair(t *testing.T, name string) (string, string) {
+func setupRemotePair(t *testing.T, name string) (clonePath, barePath string) {
 	t.Helper()
 
 	// Create a normal repo first, then clone it bare, then clone that.
 	origin := helpers.NewTestRepo(t, name+"-origin")
 
 	tmpDir := t.TempDir()
-	barePath := filepath.Join(tmpDir, name+"-bare.git")
+	barePath = filepath.Join(tmpDir, name+"-bare.git")
 
 	// Clone to bare repo.
 	// #nosec G204 - git command with controlled inputs in test code
@@ -259,7 +259,7 @@ func setupRemotePair(t *testing.T, name string) (string, string) {
 	}
 
 	// Clone the bare repo to get a working copy with a proper remote.
-	clonePath := filepath.Join(tmpDir, name+"-clone")
+	clonePath = filepath.Join(tmpDir, name+"-clone")
 	// #nosec G204 - git command with controlled inputs in test code
 	cmd = exec.Command("git", "clone", barePath, clonePath)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -309,7 +309,7 @@ func TestPull(t *testing.T) {
 			t.Fatalf("failed to set git config: %v\n%s", err, out)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(pusherPath, "new.txt"), []byte("new"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(pusherPath, "new.txt"), []byte("new"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cmd = exec.Command("git", "add", "new.txt")
@@ -677,7 +677,7 @@ func TestConflictState(t *testing.T) {
 	t.Run("mid_rebase_merge_dir", func(t *testing.T) {
 		repo := helpers.NewTestRepo(t, "conflict-rebase-merge")
 		gitDir := filepath.Join(repo.Path, ".git")
-		if err := os.MkdirAll(filepath.Join(gitDir, "rebase-merge"), 0750); err != nil {
+		if err := os.MkdirAll(filepath.Join(gitDir, "rebase-merge"), 0o750); err != nil {
 			t.Fatal(err)
 		}
 		if got := git.ConflictState(repo.Path); got != "rebase" {
@@ -688,7 +688,7 @@ func TestConflictState(t *testing.T) {
 	t.Run("mid_rebase_apply_dir", func(t *testing.T) {
 		repo := helpers.NewTestRepo(t, "conflict-rebase-apply")
 		gitDir := filepath.Join(repo.Path, ".git")
-		if err := os.MkdirAll(filepath.Join(gitDir, "rebase-apply"), 0750); err != nil {
+		if err := os.MkdirAll(filepath.Join(gitDir, "rebase-apply"), 0o750); err != nil {
 			t.Fatal(err)
 		}
 		if got := git.ConflictState(repo.Path); got != "rebase" {
@@ -699,7 +699,7 @@ func TestConflictState(t *testing.T) {
 	t.Run("mid_merge", func(t *testing.T) {
 		repo := helpers.NewTestRepo(t, "conflict-merge")
 		gitDir := filepath.Join(repo.Path, ".git")
-		if err := os.WriteFile(filepath.Join(gitDir, "MERGE_HEAD"), []byte("abc123\n"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(gitDir, "MERGE_HEAD"), []byte("abc123\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if got := git.ConflictState(repo.Path); got != "merge" {
@@ -710,7 +710,7 @@ func TestConflictState(t *testing.T) {
 	t.Run("mid_cherry_pick", func(t *testing.T) {
 		repo := helpers.NewTestRepo(t, "conflict-cherry-pick")
 		gitDir := filepath.Join(repo.Path, ".git")
-		if err := os.WriteFile(filepath.Join(gitDir, "CHERRY_PICK_HEAD"), []byte("abc123\n"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(gitDir, "CHERRY_PICK_HEAD"), []byte("abc123\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if got := git.ConflictState(repo.Path); got != "cherry-pick" {
@@ -721,10 +721,10 @@ func TestConflictState(t *testing.T) {
 	t.Run("rebase_takes_priority_over_merge", func(t *testing.T) {
 		repo := helpers.NewTestRepo(t, "conflict-priority")
 		gitDir := filepath.Join(repo.Path, ".git")
-		if err := os.MkdirAll(filepath.Join(gitDir, "rebase-merge"), 0750); err != nil {
+		if err := os.MkdirAll(filepath.Join(gitDir, "rebase-merge"), 0o750); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(gitDir, "MERGE_HEAD"), []byte("abc123\n"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(gitDir, "MERGE_HEAD"), []byte("abc123\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if got := git.ConflictState(repo.Path); got != "rebase" {

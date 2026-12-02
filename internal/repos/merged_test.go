@@ -62,7 +62,7 @@ func TestFindOnMergedBranchDirty(t *testing.T) {
 	dirtyMerged.Checkout("main")
 	dirtyMerged.Merge("feature/done")
 	dirtyMerged.Checkout("feature/done")
-	if err := os.WriteFile(filepath.Join(dirtyMerged.Path, "uncommitted.txt"), []byte("dirty"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dirtyMerged.Path, "uncommitted.txt"), []byte("dirty"), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
 

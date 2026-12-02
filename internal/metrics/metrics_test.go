@@ -16,8 +16,8 @@ func TestNew_CreatesDirectory(t *testing.T) {
 		t.Fatalf("NewWithDir failed: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := logger.Close(); err != nil {
-			t.Errorf("Close failed: %v", err)
+		if cerr := logger.Close(); cerr != nil {
+			t.Errorf("Close failed: %v", cerr)
 		}
 	})
 
@@ -64,8 +64,8 @@ func TestSessionID_Uniqueness(t *testing.T) {
 		t.Fatalf("first NewWithDir failed: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := a.Close(); err != nil {
-			t.Errorf("Close a failed: %v", err)
+		if cerr := a.Close(); cerr != nil {
+			t.Errorf("Close a failed: %v", cerr)
 		}
 	})
 

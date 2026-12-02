@@ -3,7 +3,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -98,13 +100,13 @@ func configPath() string {
 func loadFile(cfg *Config) error {
 	path := filepath.Clean(configPath())
 	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil // no config file is fine
 	}
 	if err != nil {
 		return fmt.Errorf("reading config %s: %w", path, err)
 	}
-	if len(strings.TrimSpace(string(data))) == 0 {
+	if strings.TrimSpace(string(data)) == "" {
 		return nil
 	}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
@@ -120,49 +122,51 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("KATAZUKE_PROJECTS_DIR"); v != "" {
 		cfg.ProjectsDir = ExpandHome(v)
 	}
-	if v := os.Getenv("KATAZUKE_STALE_THRESHOLD_DAYS"); v != "" {
-		if days, err := strconv.Atoi(v); err == nil && days > 0 {
-			cfg.StaleThresholdDays = days
+	envPositiveInt("KATAZUKE_STALE_THRESHOLD_DAYS", &cfg.StaleThresholdDays)
+
+	// KATAZUKE_GITHUB_TOKEN overrides the config file; the generic token
+	// variables only fill in when no token is configured.
+	envString("KATAZUKE_GITHUB_TOKEN", &cfg.GithubToken)
+	for _, name := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
+		if cfg.GithubToken == "" {
+			envString(name, &cfg.GithubToken)
 		}
 	}
-	if v := os.Getenv("KATAZUKE_GITHUB_TOKEN"); v != "" {
-		cfg.GithubToken = v
+
+	envString("KATAZUKE_SYNC_STRATEGY", &cfg.Sync.Strategy)
+	envBool("KATAZUKE_SYNC_SKIP_DIRTY", &cfg.Sync.SkipDirty)
+	envBool("KATAZUKE_SYNC_AUTO_STASH", &cfg.Sync.AutoStash)
+	envBool("KATAZUKE_SYNC_SWITCH_MERGED_BRANCH", &cfg.Sync.SwitchMergedBranch)
+	if envPositiveInt("KATAZUKE_SYNC_WORKERS", &cfg.Sync.Workers) {
+		cfg.Workers = cfg.Sync.Workers // backward compat: promote to top-level
 	}
-	if v := os.Getenv("GITHUB_TOKEN"); v != "" && cfg.GithubToken == "" {
-		cfg.GithubToken = v
+	envPositiveInt("KATAZUKE_WORKERS", &cfg.Workers)
+}
+
+// envString sets *dst to the named variable when it is non-empty.
+func envString(name string, dst *string) {
+	if v := os.Getenv(name); v != "" {
+		*dst = v
 	}
-	if v := os.Getenv("GH_TOKEN"); v != "" && cfg.GithubToken == "" {
-		cfg.GithubToken = v
+}
+
+// envBool sets *dst when the named variable parses as a bool. Invalid
+// values are ignored, leaving the file or default value in place.
+func envBool(name string, dst *bool) {
+	if b, err := strconv.ParseBool(os.Getenv(name)); err == nil {
+		*dst = b
 	}
-	if v := os.Getenv("KATAZUKE_SYNC_STRATEGY"); v != "" {
-		cfg.Sync.Strategy = v
+}
+
+// envPositiveInt sets *dst when the named variable is a positive integer
+// and reports whether it did. Other values are ignored.
+func envPositiveInt(name string, dst *int) bool {
+	n, err := strconv.Atoi(os.Getenv(name))
+	if err != nil || n <= 0 {
+		return false
 	}
-	if v := os.Getenv("KATAZUKE_SYNC_SKIP_DIRTY"); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			cfg.Sync.SkipDirty = b
-		}
-	}
-	if v := os.Getenv("KATAZUKE_SYNC_AUTO_STASH"); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			cfg.Sync.AutoStash = b
-		}
-	}
-	if v := os.Getenv("KATAZUKE_SYNC_SWITCH_MERGED_BRANCH"); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			cfg.Sync.SwitchMergedBranch = b
-		}
-	}
-	if v := os.Getenv("KATAZUKE_SYNC_WORKERS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.Sync.Workers = n
-			cfg.Workers = n // backward compat: promote to top-level
-		}
-	}
-	if v := os.Getenv("KATAZUKE_WORKERS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.Workers = n
-		}
-	}
+	*dst = n
+	return true
 }
 
 // ExpandHome replaces a leading ~/ in path with the user's home directory.

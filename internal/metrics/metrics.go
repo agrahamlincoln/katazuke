@@ -3,7 +3,6 @@
 package metrics
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"uuid"
 )
 
 const schemaVersion = 1
@@ -86,14 +86,9 @@ func NewWithDir(dir string) (*Logger, error) {
 		return nil, fmt.Errorf("metrics: create directory: %w", err)
 	}
 
-	sid, err := generateSessionID()
-	if err != nil {
-		return nil, fmt.Errorf("metrics: generate session ID: %w", err)
-	}
-
 	return &Logger{
 		dir:       dir,
-		sessionID: sid,
+		sessionID: uuid.NewV4().String(),
 	}, nil
 }
 
@@ -217,18 +212,4 @@ func (l *Logger) openFile() (*os.File, error) {
 // eventFileName returns the JSONL file name for the current month.
 func eventFileName() string {
 	return time.Now().Format("events-2006-01") + ".jsonl"
-}
-
-// generateSessionID returns a UUID v4 string.
-func generateSessionID() (string, error) {
-	var uuid [16]byte
-	if _, err := rand.Read(uuid[:]); err != nil {
-		return "", err
-	}
-	// Set version (4) and variant (RFC 4122).
-	uuid[6] = (uuid[6] & 0x0f) | 0x40
-	uuid[8] = (uuid[8] & 0x3f) | 0x80
-
-	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
-		uuid[0:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:16]), nil
 }

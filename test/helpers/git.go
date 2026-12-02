@@ -6,24 +6,26 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-// TestRepo represents a test git repository
+// TestRepo represents a test git repository.
 type TestRepo struct {
 	Path string
 	t    *testing.T
 }
 
-// NewTestRepo creates a new test repository in a temporary directory
+// NewTestRepo creates a new test repository in a temporary directory.
 func NewTestRepo(t *testing.T, name string) *TestRepo {
 	t.Helper()
 
 	tmpDir := t.TempDir()
 	repoPath := filepath.Join(tmpDir, name)
 
-	if err := os.MkdirAll(repoPath, 0750); err != nil {
+	if err := os.MkdirAll(repoPath, 0o750); err != nil {
 		t.Fatalf("Failed to create test repo directory: %v", err)
 	}
 
@@ -45,28 +47,28 @@ func NewTestRepo(t *testing.T, name string) *TestRepo {
 	return repo
 }
 
-// WriteFile writes a file to the repository
+// WriteFile writes a file to the repository.
 func (r *TestRepo) WriteFile(filename, content string) {
 	r.t.Helper()
 	path := filepath.Join(r.Path, filename)
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		r.t.Fatalf("Failed to write file %s: %v", filename, err)
 	}
 }
 
-// AddFile stages a file for commit
+// AddFile stages a file for commit.
 func (r *TestRepo) AddFile(filename string) {
 	r.t.Helper()
 	r.run("add", filename)
 }
 
-// Commit creates a commit with the current timestamp
+// Commit creates a commit with the current timestamp.
 func (r *TestRepo) Commit(message string) {
 	r.t.Helper()
 	r.CommitWithDate(message, time.Now())
 }
 
-// CommitWithDate creates a commit with a specific timestamp
+// CommitWithDate creates a commit with a specific timestamp.
 // This is crucial for testing stale branch detection without waiting 30 days!
 func (r *TestRepo) CommitWithDate(message string, date time.Time) {
 	r.t.Helper()
@@ -83,19 +85,19 @@ func (r *TestRepo) CommitWithDate(message string, date time.Time) {
 	}
 }
 
-// CreateBranch creates a new branch
+// CreateBranch creates a new branch.
 func (r *TestRepo) CreateBranch(name string) {
 	r.t.Helper()
 	r.run("checkout", "-b", name)
 }
 
-// Checkout switches to a branch
+// Checkout switches to a branch.
 func (r *TestRepo) Checkout(branch string) {
 	r.t.Helper()
 	r.run("checkout", branch)
 }
 
-// Merge merges a branch into the current branch
+// Merge merges a branch into the current branch.
 func (r *TestRepo) Merge(branch string) {
 	r.t.Helper()
 	r.run("merge", "--no-ff", branch, "-m", fmt.Sprintf("Merge branch '%s'", branch))
@@ -107,19 +109,19 @@ func (r *TestRepo) DetachHead() {
 	r.run("checkout", "--detach", "HEAD")
 }
 
-// AddRemote adds a remote to the repository
+// AddRemote adds a remote to the repository.
 func (r *TestRepo) AddRemote(name, url string) {
 	r.t.Helper()
 	r.run("remote", "add", name, url)
 }
 
-// Push pushes to a remote
+// Push pushes to a remote.
 func (r *TestRepo) Push(remote, branch string) {
 	r.t.Helper()
 	r.run("push", remote, branch)
 }
 
-// CurrentBranch returns the current branch name
+// CurrentBranch returns the current branch name.
 func (r *TestRepo) CurrentBranch() string {
 	r.t.Helper()
 	cmd := exec.Command("git", "branch", "--show-current")
@@ -128,10 +130,10 @@ func (r *TestRepo) CurrentBranch() string {
 	if err != nil {
 		r.t.Fatalf("Failed to get current branch: %v", err)
 	}
-	return string(output)
+	return strings.TrimSpace(string(output))
 }
 
-// Branches returns a list of all branch names
+// Branches returns a list of all branch names.
 func (r *TestRepo) Branches() []string {
 	r.t.Helper()
 	cmd := exec.Command("git", "branch", "--format=%(refname:short)")
@@ -141,13 +143,7 @@ func (r *TestRepo) Branches() []string {
 		r.t.Fatalf("Failed to list branches: %v", err)
 	}
 
-	var branches []string
-	for _, line := range splitLines(string(output)) {
-		if line != "" {
-			branches = append(branches, line)
-		}
-	}
-	return branches
+	return slices.Collect(strings.FieldsSeq(string(output)))
 }
 
 // run executes a git command in the repository. Pass git subcommand and args
@@ -160,18 +156,4 @@ func (r *TestRepo) run(args ...string) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		r.t.Fatalf("Git command failed: git %v\n%s", args, output)
 	}
-}
-
-// splitLines splits a string by newlines
-func splitLines(s string) []string {
-	var lines []string
-	for i := 0; i < len(s); {
-		j := i
-		for j < len(s) && s[j] != '\n' {
-			j++
-		}
-		lines = append(lines, s[i:j])
-		i = j + 1
-	}
-	return lines
 }

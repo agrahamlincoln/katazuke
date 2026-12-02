@@ -59,7 +59,6 @@ type Options struct {
 	SkipDirty          bool
 	AutoStash          bool
 	DryRun             bool
-	Verbose            bool
 	SwitchMergedBranch bool
 }
 

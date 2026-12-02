@@ -3,8 +3,10 @@
 package github
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -14,15 +16,18 @@ import (
 
 // Client wraps GitHub API access.
 type Client struct {
-	rest  *api.RESTClient
-	token string
+	rest *api.RESTClient
 }
+
+// errNoClient is returned by API methods when NewClient could not build
+// any REST client.
+var errNoClient = errors.New("no GitHub API client available")
 
 // NewClient creates a GitHub client. It attempts to use authentication from
 // the gh CLI config, falling back to the provided token, falling back to
 // unauthenticated access.
 func NewClient(token string) *Client {
-	c := &Client{token: token}
+	c := &Client{}
 
 	// Try default gh CLI authentication first.
 	rest, err := api.DefaultRESTClient()
@@ -65,7 +70,7 @@ type repoResponse struct {
 // IsArchived checks if a repository is archived on GitHub.
 func (c *Client) IsArchived(owner, repo string) (bool, error) {
 	if c.rest == nil {
-		return false, fmt.Errorf("no GitHub API client available")
+		return false, errNoClient
 	}
 
 	var resp repoResponse
@@ -114,13 +119,14 @@ type PRInfo struct {
 // the returned PRInfo has State set to PRStateNone.
 func (c *Client) BranchPRInfo(owner, repo, branch string) (*PRInfo, error) {
 	if c.rest == nil {
-		return nil, fmt.Errorf("no GitHub API client available")
+		return nil, errNoClient
 	}
 
 	var prs []prSearchResponse
 	err := c.rest.Get(
-		fmt.Sprintf("repos/%s/%s/pulls?head=%s:%s&state=all&per_page=1&sort=updated&direction=desc",
-			owner, repo, owner, branch),
+		// Branch names may contain query metacharacters such as '#' or '+'.
+		fmt.Sprintf("repos/%s/%s/pulls?head=%s&state=all&per_page=1&sort=updated&direction=desc",
+			owner, repo, url.QueryEscape(owner+":"+branch)),
 		&prs,
 	)
 	if err != nil {
@@ -166,7 +172,7 @@ type commitResponse struct {
 // (indistinguishable without additional heuristics).
 func (c *Client) PRMergeMethod(owner, repo, mergeCommitSHA string) (string, error) {
 	if c.rest == nil {
-		return "", fmt.Errorf("no GitHub API client available")
+		return "", errNoClient
 	}
 	if mergeCommitSHA == "" {
 		return "", nil
@@ -192,17 +198,16 @@ var sshRemoteRe = regexp.MustCompile(`^git@github\.com:([^/]+)/([^/]+?)(?:\.git)
 // ParseGitHubRemote extracts owner and repo from a GitHub remote URL.
 // Supports both SSH (git@github.com:owner/repo.git) and HTTPS
 // (https://github.com/owner/repo.git) formats.
-func ParseGitHubRemote(url string) (owner, repo string, ok bool) {
+func ParseGitHubRemote(remote string) (owner, repo string, ok bool) {
 	// Try SSH format first.
-	if m := sshRemoteRe.FindStringSubmatch(url); m != nil {
+	if m := sshRemoteRe.FindStringSubmatch(remote); m != nil {
 		return m[1], m[2], true
 	}
 
 	// Try HTTPS format.
-	url = strings.TrimSuffix(url, ".git")
+	remote = strings.TrimSuffix(remote, ".git")
 	for _, prefix := range []string{"https://github.com/", "http://github.com/"} {
-		if strings.HasPrefix(url, prefix) {
-			rest := strings.TrimPrefix(url, prefix)
+		if rest, found := strings.CutPrefix(remote, prefix); found {
 			parts := strings.SplitN(rest, "/", 3)
 			if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
 				return parts[0], parts[1], true

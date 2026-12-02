@@ -11,7 +11,7 @@ import (
 // initGitRepo creates a minimal git repository at the given path.
 func initGitRepo(t *testing.T, path string) {
 	t.Helper()
-	if err := os.MkdirAll(path, 0750); err != nil {
+	if err := os.MkdirAll(path, 0o750); err != nil {
 		t.Fatalf("mkdir %s: %v", path, err)
 	}
 	gitRun(t, path, "init")
@@ -33,16 +33,16 @@ func gitRun(t *testing.T, dir string, args ...string) {
 // createDir creates a directory with some files for testing.
 func createDir(t *testing.T, path string, files map[string]string) {
 	t.Helper()
-	if err := os.MkdirAll(path, 0750); err != nil {
+	if err := os.MkdirAll(path, 0o750); err != nil {
 		t.Fatalf("mkdir %s: %v", path, err)
 	}
 	for name, content := range files {
 		filePath := filepath.Join(path, name)
 		dir := filepath.Dir(filePath)
-		if err := os.MkdirAll(dir, 0750); err != nil {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
-		if err := os.WriteFile(filePath, []byte(content), 0600); err != nil {
+		if err := os.WriteFile(filePath, []byte(content), 0o600); err != nil {
 			t.Fatalf("write %s: %v", filePath, err)
 		}
 	}
@@ -177,12 +177,12 @@ func TestFindNonRepoDirsWithKatazukeIndex(t *testing.T) {
 
 	// Write .katazuke index.
 	indexContent := "groups:\n  - work\nignores:\n  - archive\n"
-	if err := os.WriteFile(filepath.Join(root, ".katazuke"), []byte(indexContent), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".katazuke"), []byte(indexContent), 0o600); err != nil {
 		t.Fatalf("write .katazuke: %v", err)
 	}
 
 	// Create group directory -- should be skipped (it's a group, not a candidate).
-	if err := os.MkdirAll(filepath.Join(root, "work"), 0750); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "work"), 0o750); err != nil {
 		t.Fatalf("mkdir work: %v", err)
 	}
 
@@ -333,7 +333,7 @@ func TestFindNonRepoDirsSkipsFiles(t *testing.T) {
 	root := t.TempDir()
 
 	// Create a regular file at root level -- should be skipped (not a directory).
-	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("hello"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("hello"), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
 
@@ -359,7 +359,7 @@ func TestFindNonRepoDirsSkipsFiles(t *testing.T) {
 func TestInspectDirEmptyDir(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "empty")
-	if err := os.MkdirAll(dir, 0750); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 

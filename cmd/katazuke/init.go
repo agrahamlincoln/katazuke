@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"charm.land/huh/v2"
@@ -202,7 +202,7 @@ func promptIgnores(dirs []dirInfo, selectedGroups []string, existing scanner.Ind
 // previewIndex prints the generated YAML and discovery count.
 func previewIndex(yamlBytes []byte, dirs []dirInfo, groups, ignores []string) {
 	fmt.Printf("\n%s\n\n", bold.Sprint("Generated .katazuke:"))
-	for _, line := range strings.Split(strings.TrimRight(string(yamlBytes), "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(string(yamlBytes), "\n"), "\n") {
 		fmt.Printf("  %s\n", line)
 	}
 
@@ -234,7 +234,7 @@ func writeIndex(dir string, yamlBytes []byte) error {
 		return nil
 	}
 
-	if err := os.WriteFile(indexPath, yamlBytes, 0600); err != nil {
+	if err := os.WriteFile(indexPath, yamlBytes, 0o600); err != nil {
 		return fmt.Errorf("writing %s: %w", indexPath, err)
 	}
 
@@ -307,20 +307,10 @@ func countRepoChildren(dir string) int {
 
 // generateIndex produces sorted YAML from groups and ignores.
 func generateIndex(groups, ignores []string) ([]byte, error) {
-	idx := scanner.IndexFile{}
-	if len(groups) > 0 {
-		sorted := make([]string, len(groups))
-		copy(sorted, groups)
-		sort.Strings(sorted)
-		idx.Groups = sorted
-	}
-	if len(ignores) > 0 {
-		sorted := make([]string, len(ignores))
-		copy(sorted, ignores)
-		sort.Strings(sorted)
-		idx.Ignores = sorted
-	}
-	return yaml.Marshal(idx)
+	return yaml.Marshal(scanner.IndexFile{
+		Groups:  slices.Sorted(slices.Values(groups)),
+		Ignores: slices.Sorted(slices.Values(ignores)),
+	})
 }
 
 // countDiscoveredRepos estimates the number of repos that the scanner will

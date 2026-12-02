@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +21,7 @@ func run(repoPath string, args ...string) (string, error) {
 	cmd.Dir = repoPath
 	out, err := cmd.Output()
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			return "", fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, exitErr.Stderr)
 		}
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
@@ -55,9 +55,8 @@ func DefaultBranch(repoPath string) (string, error) {
 	out, err := run(repoPath, "symbolic-ref", "refs/remotes/origin/HEAD", "--short")
 	if err == nil {
 		// Output is like "origin/main" -- strip the remote prefix.
-		parts := strings.SplitN(out, "/", 2)
-		if len(parts) == 2 {
-			return parts[1], nil
+		if _, branch, found := strings.Cut(out, "/"); found {
+			return branch, nil
 		}
 		return out, nil
 	}
@@ -67,15 +66,11 @@ func DefaultBranch(repoPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, b := range branches {
-		if b == "main" {
-			return "main", nil
-		}
+	if slices.Contains(branches, "main") {
+		return "main", nil
 	}
-	for _, b := range branches {
-		if b == "master" {
-			return "master", nil
-		}
+	if slices.Contains(branches, "master") {
+		return "master", nil
 	}
 	return "", fmt.Errorf("could not determine default branch for %s", repoPath)
 }
@@ -118,12 +113,7 @@ func IsMerged(repoPath, branch, base string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	for _, m := range merged {
-		if m == branch {
-			return true, nil
-		}
-	}
-	return false, nil
+	return slices.Contains(merged, branch), nil
 }
 
 // RemoteURL returns the fetch URL of the given remote (usually "origin").
@@ -184,7 +174,7 @@ func HasRemote(repoPath, remote string) bool {
 
 // Pull pulls from the default remote using the given strategy.
 // Valid strategies: "rebase", "merge", "ff-only".
-func Pull(repoPath string, strategy string) error {
+func Pull(repoPath, strategy string) error {
 	args := []string{"pull"}
 	switch strategy {
 	case "rebase":
@@ -203,7 +193,7 @@ func Pull(repoPath string, strategy string) error {
 // StashPush stashes the current working tree changes with the given message.
 // It returns true if a stash entry was actually created, false if there was
 // nothing to stash (git stash push exits 0 either way).
-func StashPush(repoPath string, message string) (bool, error) {
+func StashPush(repoPath, message string) (bool, error) {
 	// Capture the stash ref before pushing so we can detect whether a new
 	// entry was created. This avoids parsing porcelain output which varies
 	// by locale.
@@ -237,14 +227,14 @@ func MergeAbort(repoPath string) error {
 }
 
 // MergeBase returns the best common ancestor commit between two refs.
-func MergeBase(repoPath string, ref1, ref2 string) (string, error) {
+func MergeBase(repoPath, ref1, ref2 string) (string, error) {
 	return run(repoPath, "merge-base", ref1, ref2)
 }
 
 // MergeTree performs a three-way merge-tree between base, local, and remote tree-ish
 // references. It returns the merge output, whether conflicts were detected, and any error.
 // This is a read-only operation that does not modify the working tree.
-func MergeTree(repoPath string, base, local, remote string) (string, bool, error) {
+func MergeTree(repoPath, base, local, remote string) (mergeOutput string, conflicted bool, err error) {
 	// #nosec G204 - git refs are controlled by internal callers
 	cmd := exec.Command("git", "merge-tree", base, local, remote)
 	cmd.Dir = repoPath
@@ -274,7 +264,7 @@ func CreateTag(repoPath, tagName, ref string) error {
 // CommitsAheadBehind returns the number of commits that branch is ahead of and
 // behind base. This uses rev-list to count commits reachable from one ref but
 // not the other.
-func CommitsAheadBehind(repoPath, branch, base string) (ahead int, behind int, err error) {
+func CommitsAheadBehind(repoPath, branch, base string) (ahead, behind int, err error) {
 	out, err := run(repoPath, "rev-list", "--left-right", "--count", base+"..."+branch)
 	if err != nil {
 		return 0, 0, err
@@ -380,7 +370,7 @@ func splitNonEmpty(s string) []string {
 		return nil
 	}
 	var result []string
-	for _, line := range strings.Split(s, "\n") {
+	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" {
 			result = append(result, line)

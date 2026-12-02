@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +87,7 @@ func TestMergedBranchDetection(t *testing.T) {
 
 	// The branch still exists locally.
 	branches := repo.Branches()
-	if !contains(branches, "feature/merged") {
+	if !slices.Contains(branches, "feature/merged") {
 		t.Fatal("Merged branch should still exist locally")
 	}
 
@@ -105,13 +106,4 @@ func TestMergedBranchDetection(t *testing.T) {
 	if !strings.Contains(outputStr, "feature/merged") {
 		t.Errorf("expected output to contain merged branch 'feature/merged'\nOutput: %s", outputStr)
 	}
-}
-
-func contains(slice []string, item string) bool {
-	for _, s := range slice {
-		if s == item {
-			return true
-		}
-	}
-	return false
 }

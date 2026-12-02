@@ -42,10 +42,11 @@ func (c *LogCmd) Run(_ *CLI) error {
 			fmt.Printf("%s  %s  %s: %s%s\n",
 				dim.Sprint(ts), bold.Sprint("delete_branch"), repoName, op.Branch, remoteTag)
 			if op.CommitSHA != "" {
+				shortSHA := op.CommitSHA[:min(12, len(op.CommitSHA))]
 				fmt.Printf("%s  SHA: %s %s\n",
 					dim.Sprint(strings.Repeat(" ", 16)),
-					op.CommitSHA[:min(12, len(op.CommitSHA))],
-					dim.Sprintf("(recoverable: git branch %s %s)", op.Branch, op.CommitSHA[:min(12, len(op.CommitSHA))]))
+					shortSHA,
+					dim.Sprintf("(recoverable: git branch %s %s)", op.Branch, shortSHA))
 			}
 
 		case oplog.OpDeleteRepo:

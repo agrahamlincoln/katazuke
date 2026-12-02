@@ -4,16 +4,18 @@ package oplog
 
 import (
 	"bufio"
-	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 )
 
 const schemaVersion = 1
@@ -92,14 +94,9 @@ func NewWithDir(dir string) (*Logger, error) {
 		return nil, fmt.Errorf("oplog: create directory: %w", err)
 	}
 
-	sid, err := generateSessionID()
-	if err != nil {
-		return nil, fmt.Errorf("oplog: generate session ID: %w", err)
-	}
-
 	return &Logger{
 		dir:       dir,
-		sessionID: sid,
+		sessionID: uuid.NewV4().String(),
 	}, nil
 }
 
@@ -178,7 +175,7 @@ func ReadOps(since time.Time) ([]Operation, error) {
 func readOpsFromDir(dir string, since time.Time) ([]Operation, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("oplog: read directory: %w", err)
@@ -191,7 +188,8 @@ func readOpsFromDir(dir string, since time.Time) ([]Operation, error) {
 			files = append(files, e.Name())
 		}
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(files)))
+	slices.Sort(files)
+	slices.Reverse(files)
 
 	var ops []Operation
 	for _, name := range files {
@@ -222,8 +220,8 @@ func readOpsFromDir(dir string, since time.Time) ([]Operation, error) {
 	}
 
 	// Sort ascending by timestamp for display.
-	sort.Slice(ops, func(i, j int) bool {
-		return ops[i].Timestamp.Before(ops[j].Timestamp)
+	slices.SortStableFunc(ops, func(a, b Operation) int {
+		return a.Timestamp.Compare(b.Timestamp)
 	})
 
 	return ops, nil
@@ -283,18 +281,4 @@ func (l *Logger) openFile() (*os.File, error) {
 // opsFileName returns the JSONL file name for the current month.
 func opsFileName() string {
 	return time.Now().Format("ops-2006-01") + ".jsonl"
-}
-
-// generateSessionID returns a UUID v4 string.
-func generateSessionID() (string, error) {
-	var uuid [16]byte
-	if _, err := rand.Read(uuid[:]); err != nil {
-		return "", err
-	}
-	// Set version (4) and variant (RFC 4122).
-	uuid[6] = (uuid[6] & 0x0f) | 0x40
-	uuid[8] = (uuid[8] & 0x3f) | 0x80
-
-	return fmt.Sprintf("%x-%x-%x-%x-%x",
-		uuid[0:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:16]), nil
 }

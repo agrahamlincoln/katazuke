@@ -2,11 +2,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"charm.land/huh/v2"
 	"github.com/alecthomas/kong"
@@ -252,13 +255,9 @@ func promptForDeletion(merged []branches.MergedBranch) ([]branches.MergedBranch,
 // promptForRemoteDeletion asks the user whether to also delete remote branches,
 // but only if any of the selected branches have a remote counterpart.
 func promptForRemoteDeletion(selected []branches.MergedBranch) (bool, error) {
-	hasAnyRemote := false
-	for _, m := range selected {
-		if m.HasRemote {
-			hasAnyRemote = true
-			break
-		}
-	}
+	hasAnyRemote := slices.ContainsFunc(selected, func(m branches.MergedBranch) bool {
+		return m.HasRemote
+	})
 	if !hasAnyRemote {
 		return false, nil
 	}
@@ -301,86 +300,103 @@ type branchToDelete struct {
 func deleteBranches(toDelete []branchToDelete, deleteRemote bool, ol *oplog.Logger) error {
 	var localFailed []string
 	var remoteFailed []string
+	remoteDeleted := 0
 	total := len(toDelete)
 
 	for i, b := range toDelete {
-		completed := i + 1
-		remaining := total - completed
-		label := fmt.Sprintf("%s: %s", b.repoName, b.branch)
-
 		fmt.Print(clearLine)
-
-		// Capture SHA before deletion for audit recovery.
-		sha, err := git.RevParse(b.repoPath, b.branch)
-		if err != nil {
-			slog.Debug("could not capture SHA before deletion",
-				"repo", b.repoName, "branch", b.branch, "error", err)
-		}
-		remoteURL, _ := git.RemoteURL(b.repoPath, "origin")
-
-		slog.Debug("deleting branch", "repo", b.repoName, "branch", b.branch)
-		if err := git.DeleteLocalBranch(b.repoPath, b.branch, b.forceLocal); err != nil {
-			fmt.Printf("  %s %s: %s (%v)\n", red.Sprint("[fail]"), b.repoName, b.branch, err)
+		label := fmt.Sprintf("%s: %s", b.repoName, b.branch)
+		localOK, deletedRemote, remoteOK := deleteBranch(b, deleteRemote, ol)
+		if !localOK {
 			localFailed = append(localFailed, label)
-			if remaining > 0 {
-				fmt.Printf("%s  %s %d remaining...", clearLine, dim.Sprintf("[%d/%d]", completed, total), remaining)
-			}
-			continue
 		}
-		fmt.Printf("  %s %s: %s\n", green.Sprint("[deleted]"), b.repoName, b.branch)
-
-		deletedRemote := false
-		if deleteRemote && b.hasRemote && b.canDeleteRemote {
-			if err := git.DeleteRemoteBranch(b.repoPath, "origin", b.branch); err != nil {
-				if isRemoteRefNotFound(err) {
-					fmt.Printf("  %s %s: %s (remote already deleted)\n", yellow.Sprint("[skip]"), b.repoName, b.branch)
-				} else {
-					fmt.Printf("  %s %s: %s remote (%v)\n", red.Sprint("[fail]"), b.repoName, b.branch, err)
-					remoteFailed = append(remoteFailed, label)
-				}
-			} else {
-				deletedRemote = true
-				fmt.Printf("  %s %s: %s (remote)\n", green.Sprint("[deleted]"), b.repoName, b.branch)
-			}
+		if deletedRemote {
+			remoteDeleted++
 		}
-
-		// Log after successful local deletion so the oplog only records
-		// operations that actually happened.
-		_ = ol.Log(oplog.Operation{
-			Type:          oplog.OpDeleteBranch,
-			RepoPath:      b.repoPath,
-			Branch:        b.branch,
-			CommitSHA:     sha,
-			RemoteURL:     remoteURL,
-			WasForce:      b.forceLocal,
-			DeletedRemote: deletedRemote,
-		})
-
-		if remaining > 0 {
-			fmt.Printf("%s  %s %d remaining...", clearLine, dim.Sprintf("[%d/%d]", completed, total), remaining)
+		if !remoteOK {
+			remoteFailed = append(remoteFailed, label)
+		}
+		if remaining := total - (i + 1); remaining > 0 {
+			fmt.Printf("%s  %s %d remaining...", clearLine, dim.Sprintf("[%d/%d]", i+1, total), remaining)
 		}
 	}
 
 	fmt.Print(clearLine)
+	printDeleteSummary(total-len(localFailed), remoteDeleted)
+	return deleteFailures(localFailed, remoteFailed)
+}
 
+// deleteBranch deletes one branch locally and, when requested and allowed,
+// on origin. It reports whether the local delete succeeded, whether the
+// remote branch was deleted, and whether the remote step avoided a failure;
+// a remote that was skipped or already gone counts as no failure.
+func deleteBranch(b branchToDelete, deleteRemote bool, ol *oplog.Logger) (localOK, deletedRemote, remoteOK bool) {
+	// Capture SHA before deletion for audit recovery.
+	sha, err := git.RevParse(b.repoPath, b.branch)
+	if err != nil {
+		slog.Debug("could not capture SHA before deletion",
+			"repo", b.repoName, "branch", b.branch, "error", err)
+	}
+	remoteURL, _ := git.RemoteURL(b.repoPath, "origin")
+
+	slog.Debug("deleting branch", "repo", b.repoName, "branch", b.branch)
+	if err := git.DeleteLocalBranch(b.repoPath, b.branch, b.forceLocal); err != nil {
+		fmt.Printf("  %s %s: %s (%v)\n", red.Sprint("[fail]"), b.repoName, b.branch, err)
+		return false, false, true
+	}
+	fmt.Printf("  %s %s: %s\n", green.Sprint("[deleted]"), b.repoName, b.branch)
+
+	remoteOK = true
+	if deleteRemote && b.hasRemote && b.canDeleteRemote {
+		deletedRemote, remoteOK = deleteRemoteBranch(b)
+	}
+
+	// Log after successful local deletion so the oplog only records
+	// operations that actually happened.
+	_ = ol.Log(oplog.Operation{
+		Type:          oplog.OpDeleteBranch,
+		RepoPath:      b.repoPath,
+		Branch:        b.branch,
+		CommitSHA:     sha,
+		RemoteURL:     remoteURL,
+		WasForce:      b.forceLocal,
+		DeletedRemote: deletedRemote,
+	})
+	return true, deletedRemote, remoteOK
+}
+
+// deleteRemoteBranch deletes the branch on origin. It reports whether the
+// branch was deleted and whether the attempt avoided a failure; a branch
+// already gone from origin is not a failure.
+func deleteRemoteBranch(b branchToDelete) (deleted, ok bool) {
+	err := git.DeleteRemoteBranch(b.repoPath, "origin", b.branch)
+	switch {
+	case err == nil:
+		fmt.Printf("  %s %s: %s (remote)\n", green.Sprint("[deleted]"), b.repoName, b.branch)
+		return true, true
+	case isRemoteRefNotFound(err):
+		fmt.Printf("  %s %s: %s (remote already deleted)\n", yellow.Sprint("[skip]"), b.repoName, b.branch)
+		return false, true
+	default:
+		fmt.Printf("  %s %s: %s remote (%v)\n", red.Sprint("[fail]"), b.repoName, b.branch, err)
+		return false, false
+	}
+}
+
+// printDeleteSummary prints the deleted-branch totals after a batch.
+func printDeleteSummary(localDeleted, remoteDeleted int) {
 	fmt.Println()
-	deleted := len(toDelete) - len(localFailed)
-	if deleted > 0 {
-		fmt.Println(bold.Sprintf("Deleted %d branch(es).", deleted))
+	if localDeleted > 0 {
+		fmt.Println(bold.Sprintf("Deleted %d branch(es).", localDeleted))
 	}
-	if deleteRemote {
-		remoteCount := 0
-		for _, b := range toDelete {
-			if b.hasRemote && b.canDeleteRemote {
-				remoteCount++
-			}
-		}
-		remoteDeleted := remoteCount - len(remoteFailed)
-		if remoteDeleted > 0 {
-			fmt.Println(bold.Sprintf("Deleted %d remote branch(es).", remoteDeleted))
-		}
+	if remoteDeleted > 0 {
+		fmt.Println(bold.Sprintf("Deleted %d remote branch(es).", remoteDeleted))
 	}
+}
 
+// deleteFailures combines local and remote failures into one error, or
+// returns nil when there were none.
+func deleteFailures(localFailed, remoteFailed []string) error {
 	var errParts []string
 	if len(localFailed) > 0 {
 		errParts = append(errParts, fmt.Sprintf("failed to delete %d local branch(es): %s",
@@ -391,7 +407,7 @@ func deleteBranches(toDelete []branchToDelete, deleteRemote bool, ol *oplog.Logg
 			len(remoteFailed), strings.Join(remoteFailed, ", ")))
 	}
 	if len(errParts) > 0 {
-		return fmt.Errorf("%s", strings.Join(errParts, "; "))
+		return errors.New(strings.Join(errParts, "; "))
 	}
 	return nil
 }
@@ -772,7 +788,7 @@ func staleBranchLabel(s branches.StaleBranch) string {
 
 	label := fmt.Sprintf("%s: %s (%s) - last commit %s", s.RepoName, s.Branch, scope, age)
 	if subject != "" {
-		label += fmt.Sprintf(" - \"%s\"", subject)
+		label += ` - "` + subject + `"`
 	}
 	label += fmt.Sprintf(" +%d/-%d", s.CommitsAhead, s.CommitsBehind)
 
@@ -790,13 +806,9 @@ func staleBranchLabel(s branches.StaleBranch) string {
 // promptForStaleRemoteDeletion asks whether to also delete remote branches
 // when any of the selected stale branches have a remote that is safe to delete.
 func promptForStaleRemoteDeletion(selected []branches.StaleBranch) (bool, error) {
-	hasRemote := false
-	for _, s := range selected {
-		if s.HasRemote && safeToDeleteRemote(s) {
-			hasRemote = true
-			break
-		}
-	}
+	hasRemote := slices.ContainsFunc(selected, func(s branches.StaleBranch) bool {
+		return s.HasRemote && safeToDeleteRemote(s)
+	})
 	if !hasRemote {
 		return false, nil
 	}
@@ -847,11 +859,13 @@ func executeStaleDeletes(selected []branches.StaleBranch, deleteRemote bool, ol 
 	return deleteBranches(toDelete, deleteRemote, ol)
 }
 
+// truncate shortens s to at most maxLen runes, ending in "...". It counts
+// runes, not bytes, so a multi-byte character is never split.
 func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	if utf8.RuneCountInString(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen-3] + "..."
+	return string([]rune(s)[:maxLen-3]) + "..."
 }
 
 func formatAge(t time.Time) string {
@@ -954,7 +968,6 @@ A developer workspace maintenance tool that helps you keep your ~/projects
 directory clean and organized by managing stale branches, archived repositories,
 and out-of-date checkouts.`),
 		kong.UsageOnError(),
-		kong.Vars{"version": fmt.Sprintf("%s (commit: %s, built: %s)", version, commit, date)},
 	)
 	err := ctx.Run(&cli)
 	ctx.FatalIfErrorf(err)

@@ -3,7 +3,6 @@ package branches
 import (
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -91,50 +90,12 @@ func FindStale(repos []string, threshold time.Duration, detector *merge.Detector
 }
 
 func findStaleInRepo(repoPath string, cutoff time.Time, detector *merge.Detector) []StaleBranch {
-	repoName := filepath.Base(repoPath)
-
-	defaultBranch, err := git.DefaultBranch(repoPath)
-	if err != nil {
-		slog.Warn("skipping repo: could not determine default branch",
-			"repo", repoName, "error", err)
+	scan, ok := scanRepoBranches(repoPath, detector)
+	if !ok {
 		return nil
 	}
-
-	currentBranch, err := git.CurrentBranch(repoPath)
-	if err != nil {
-		slog.Warn("skipping repo: could not determine current branch",
-			"repo", repoName, "error", err)
-		return nil
-	}
-
-	if currentBranch == "" {
-		slog.Debug("repo has detached HEAD, no branch to exclude", "repo", repoName)
-	}
-
-	allBranches, err := git.ListBranches(repoPath)
-	if err != nil {
-		slog.Warn("skipping repo: could not list branches",
-			"repo", repoName, "error", err)
-		return nil
-	}
-
-	// Filter out default and current branches before passing to the detector
-	// to avoid unnecessary API calls for branches we'd discard anyway.
-	candidates := make([]string, 0, len(allBranches))
-	for _, b := range allBranches {
-		if b != defaultBranch && b != currentBranch {
-			candidates = append(candidates, b)
-		}
-	}
-
-	detected, err := detector.MergedBranches(repoPath, defaultBranch, candidates)
-	if err != nil {
-		slog.Warn("skipping repo: could not list merged branches",
-			"repo", repoName, "error", err)
-		return nil
-	}
-	mergedSet := make(map[string]bool, len(detected))
-	for _, d := range detected {
+	mergedSet := make(map[string]bool, len(scan.merged))
+	for _, d := range scan.merged {
 		mergedSet[d.Name] = true
 	}
 
@@ -142,65 +103,66 @@ func findStaleInRepo(repoPath string, cutoff time.Time, detector *merge.Detector
 	userEmail, _ := git.ConfigValue(repoPath, "user.email")
 
 	var results []StaleBranch
-	for _, branch := range allBranches {
-		if branch == defaultBranch || branch == currentBranch {
-			continue
-		}
+	for _, branch := range scan.candidates {
 		if mergedSet[branch] {
 			continue
 		}
-
-		commitDate, err := git.CommitDate(repoPath, branch)
-		if err != nil {
-			slog.Warn("could not get commit date, skipping branch",
-				"repo", repoName, "branch", branch, "error", err)
-			continue
+		if sb, ok := staleBranchFor(repoPath, scan, branch, userEmail, cutoff); ok {
+			results = append(results, sb)
 		}
-
-		if commitDate.After(cutoff) {
-			continue
-		}
-
-		ahead, behind, err := git.CommitsAheadBehind(repoPath, branch, defaultBranch)
-		if err != nil {
-			slog.Warn("could not get ahead/behind counts",
-				"repo", repoName, "branch", branch, "error", err)
-		}
-
-		hasRemote := false
-		if git.HasRemote(repoPath, "origin") {
-			hasRemote, err = git.HasRemoteBranch(repoPath, "origin", branch)
-			if err != nil {
-				slog.Debug("could not check remote branch",
-					"repo", repoName, "branch", branch, "error", err)
-			}
-		}
-
-		subject, err := git.CommitSubject(repoPath, branch)
-		if err != nil {
-			slog.Warn("could not get commit subject",
-				"repo", repoName, "branch", branch, "error", err)
-		}
-
-		isOwn := checkAuthorship(repoPath, branch, defaultBranch, userEmail, repoName)
-		isLocalOnly := !hasRemote && !git.HasUpstream(repoPath, branch)
-
-		results = append(results, StaleBranch{
-			RepoPath:          repoPath,
-			RepoName:          repoName,
-			Branch:            branch,
-			LastCommit:        commitDate,
-			LastCommitMessage: subject,
-			CommitsAhead:      ahead,
-			CommitsBehind:     behind,
-			HasRemote:         hasRemote,
-			IsLocalOnly:       isLocalOnly,
-			IsAutomation:      IsAutomationBranch(branch),
-			IsOwnBranch:       isOwn,
-		})
 	}
 
 	return results
+}
+
+// staleBranchFor gathers a branch's details and reports whether its last
+// commit is older than cutoff.
+func staleBranchFor(repoPath string, scan repoBranchScan, branch, userEmail string, cutoff time.Time) (StaleBranch, bool) {
+	commitDate, err := git.CommitDate(repoPath, branch)
+	if err != nil {
+		slog.Warn("could not get commit date, skipping branch",
+			"repo", scan.name, "branch", branch, "error", err)
+		return StaleBranch{}, false
+	}
+
+	if commitDate.After(cutoff) {
+		return StaleBranch{}, false
+	}
+
+	ahead, behind, err := git.CommitsAheadBehind(repoPath, branch, scan.defaultBranch)
+	if err != nil {
+		slog.Warn("could not get ahead/behind counts",
+			"repo", scan.name, "branch", branch, "error", err)
+	}
+
+	hasRemote := false
+	if git.HasRemote(repoPath, "origin") {
+		hasRemote, err = git.HasRemoteBranch(repoPath, "origin", branch)
+		if err != nil {
+			slog.Debug("could not check remote branch",
+				"repo", scan.name, "branch", branch, "error", err)
+		}
+	}
+
+	subject, err := git.CommitSubject(repoPath, branch)
+	if err != nil {
+		slog.Warn("could not get commit subject",
+			"repo", scan.name, "branch", branch, "error", err)
+	}
+
+	return StaleBranch{
+		RepoPath:          repoPath,
+		RepoName:          scan.name,
+		Branch:            branch,
+		LastCommit:        commitDate,
+		LastCommitMessage: subject,
+		CommitsAhead:      ahead,
+		CommitsBehind:     behind,
+		HasRemote:         hasRemote,
+		IsLocalOnly:       !hasRemote && !git.HasUpstream(repoPath, branch),
+		IsAutomation:      IsAutomationBranch(branch),
+		IsOwnBranch:       checkAuthorship(repoPath, branch, scan.defaultBranch, userEmail, scan.name),
+	}, true
 }
 
 // checkAuthorship returns true if all commits on branch (since diverging from

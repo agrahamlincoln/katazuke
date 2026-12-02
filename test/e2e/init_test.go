@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +31,7 @@ func TestInit_AllRepos_NoIndexNeeded(t *testing.T) {
 	}
 
 	// Should not have created a .katazuke file.
-	if _, err := os.Stat(filepath.Join(projectsDir, ".katazuke")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(projectsDir, ".katazuke")); !errors.Is(err, fs.ErrNotExist) {
 		t.Error("expected no .katazuke file to be created")
 	}
 }
@@ -45,14 +47,14 @@ func TestInit_ClassifiesDirectories(t *testing.T) {
 	initGitRepo(t, filepath.Join(root, "work", "project-b"))
 
 	// Plain directory.
-	if err := os.MkdirAll(filepath.Join(root, "downloads"), 0750); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "downloads"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 
 	// init exits non-zero because the TTY prompt fails in CI, but the
 	// classification output before the prompt is what we're testing.
 	cmd := exec.Command(binaryPath(t), "init", root)
-	output, _ := cmd.CombinedOutput() //nolint:errcheck // expected non-zero exit
+	output, _ := cmd.CombinedOutput()
 	outputStr := string(output)
 
 	// Verify classification output.
@@ -78,7 +80,7 @@ func TestInit_SkipsHiddenDirectories(t *testing.T) {
 
 	// Expected non-zero exit (no TTY for prompts); testing output only.
 	cmd := exec.Command(binaryPath(t), "init", root)
-	output, _ := cmd.CombinedOutput() //nolint:errcheck // expected non-zero exit
+	output, _ := cmd.CombinedOutput()
 	outputStr := string(output)
 
 	if strings.Contains(outputStr, ".hidden") {
@@ -97,13 +99,13 @@ func TestInit_ExistingFileDetected(t *testing.T) {
 	initGitRepo(t, filepath.Join(root, "work", "proj"))
 
 	// Write an existing .katazuke file.
-	if err := os.WriteFile(filepath.Join(root, ".katazuke"), []byte("groups:\n- work\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".katazuke"), []byte("groups:\n- work\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	// Expected non-zero exit (no TTY for prompts); testing output only.
 	cmd := exec.Command(binaryPath(t), "init", root)
-	output, _ := cmd.CombinedOutput() //nolint:errcheck // expected non-zero exit
+	output, _ := cmd.CombinedOutput()
 	outputStr := string(output)
 
 	if !strings.Contains(outputStr, "Existing .katazuke found") {
@@ -129,7 +131,7 @@ func TestInit_GeneratedIndexWorksWithScanner(t *testing.T) {
 
 	// Write index: work is a group, archive is ignored.
 	indexContent := "groups:\n- work\nignores:\n- archive\n"
-	if err := os.WriteFile(filepath.Join(root, ".katazuke"), []byte(indexContent), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".katazuke"), []byte(indexContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -154,7 +156,7 @@ func TestInit_GeneratedIndexWorksWithScanner(t *testing.T) {
 // initGitRepo creates a minimal git repository at the given path.
 func initGitRepo(t *testing.T, path string) {
 	t.Helper()
-	if err := os.MkdirAll(path, 0750); err != nil {
+	if err := os.MkdirAll(path, 0o750); err != nil {
 		t.Fatalf("mkdir %s: %v", path, err)
 	}
 	cmd := exec.Command("git", "init", "-b", "main")
@@ -168,7 +170,7 @@ func initGitRepo(t *testing.T, path string) {
 	}
 	// Create initial commit so the repo is fully initialized.
 	readme := filepath.Join(path, "README.md")
-	if err := os.WriteFile(readme, []byte("# test\n"), 0600); err != nil {
+	if err := os.WriteFile(readme, []byte("# test\n"), 0o600); err != nil {
 		t.Fatalf("write README: %v", err)
 	}
 	add := exec.Command("git", "add", ".")

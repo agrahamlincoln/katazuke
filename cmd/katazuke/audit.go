@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,7 +76,7 @@ func (c *AuditCmd) runDashboard(globals *CLI) error {
 	var healthResults []audit.RepoHealth
 	var branchResult audit.BranchSummary
 	var nonGitDirs []audit.NonRepoDir
-	var healthErr, branchErr, nonGitErr error
+	var branchErr, nonGitErr error
 
 	var wg sync.WaitGroup
 
@@ -96,9 +98,6 @@ func (c *AuditCmd) runDashboard(globals *CLI) error {
 
 	wg.Wait()
 
-	if healthErr != nil {
-		return fmt.Errorf("analyzing repo health: %w", healthErr)
-	}
 	if branchErr != nil {
 		return fmt.Errorf("analyzing branches: %w", branchErr)
 	}
@@ -159,11 +158,8 @@ func sortRepoBranchCounts(counts map[string]int) []audit.RepoBranchCount {
 	for name, count := range counts {
 		result = append(result, audit.RepoBranchCount{RepoName: name, Count: count})
 	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].Count != result[j].Count {
-			return result[i].Count > result[j].Count
-		}
-		return result[i].RepoName < result[j].RepoName
+	slices.SortFunc(result, func(a, b audit.RepoBranchCount) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.RepoName, b.RepoName))
 	})
 	return result
 }
@@ -180,148 +176,163 @@ func printDetailLines(lines []string) {
 	}
 }
 
-func printDashboard(r audit.DashboardResult) {
-	h := r.RepoHealth
-	buckets := audit.ReposByBucket(r.HealthDetails)
-	actionable := 0
+// byRepoName orders repo health entries by directory name.
+func byRepoName(a, b audit.RepoHealth) int {
+	return strings.Compare(filepath.Base(a.Path), filepath.Base(b.Path))
+}
 
-	// Repository Health section.
+func printDashboard(r audit.DashboardResult) {
+	actionable := printHealthSection(r.RepoHealth, audit.ReposByBucket(r.HealthDetails))
+	actionable += printBranchSection(r.Branches, r.StaleDays)
+	actionable += printNonGitSection(r.NonGitDirs)
+
+	fmt.Println()
+	if actionable > 0 {
+		fmt.Printf("%s\n", bold.Sprintf("%d actionable %s found.", actionable, plural(actionable, "item", "items")))
+	} else {
+		fmt.Printf("%s\n", green.Sprint("Workspace is clean."))
+	}
+}
+
+// plural returns singular when n is 1, otherwise pluralForm.
+func plural(n int, singular, pluralForm string) string {
+	if n == 1 {
+		return singular
+	}
+	return pluralForm
+}
+
+// printHealthSection prints the Repository Health section and returns the
+// number of actionable buckets it reported.
+func printHealthSection(h audit.RepoHealthSummary, buckets audit.HealthBuckets) int {
+	actionable := 0
 	fmt.Printf("\n%s\n", bold.Sprint("Repository Health:"))
 	fmt.Printf("  %s %3d clean and up-to-date\n",
 		green.Sprint("ok"), h.CleanUpToDate)
 	if h.NeedsManualFix > 0 {
 		fmt.Printf("  %s %3d needs manual fix\n",
 			red.Sprint("!!"), h.NeedsManualFix)
-		conflicted := make([]string, len(buckets.Conflicted))
-		sort.Slice(buckets.Conflicted, func(i, j int) bool {
-			return filepath.Base(buckets.Conflicted[i].Path) < filepath.Base(buckets.Conflicted[j].Path)
-		})
-		for i, cr := range buckets.Conflicted {
-			conflicted[i] = fmt.Sprintf("%s (mid-%s)", filepath.Base(cr.Path), cr.ConflictState)
-		}
-		printDetailLines(conflicted)
+		printDetailLines(conflictedLines(buckets.Conflicted))
 		actionable++
 	}
 	if h.BehindRemote > 0 {
 		fmt.Printf("  %s %3d behind remote         %s\n",
 			yellow.Sprint("!!"), h.BehindRemote, dim.Sprint("(run: katazuke sync)"))
-		behind := make([]string, len(buckets.Behind))
-		sort.Slice(buckets.Behind, func(i, j int) bool {
-			return buckets.Behind[i].BehindRemote > buckets.Behind[j].BehindRemote
-		})
-		for i, r := range buckets.Behind {
-			name := filepath.Base(r.Path)
-			noun := "commits"
-			if r.BehindRemote == 1 {
-				noun = "commit"
-			}
-			behind[i] = fmt.Sprintf("%s (%d %s behind)", name, r.BehindRemote, noun)
-		}
-		printDetailLines(behind)
+		printDetailLines(behindLines(buckets.Behind))
 		actionable++
 	}
 	if h.UncommittedChanges > 0 {
 		fmt.Printf("  %s %3d uncommitted changes\n",
 			yellow.Sprint("!!"), h.UncommittedChanges)
-		dirty := make([]string, len(buckets.Dirty))
-		sort.Slice(buckets.Dirty, func(i, j int) bool {
-			return filepath.Base(buckets.Dirty[i].Path) < filepath.Base(buckets.Dirty[j].Path)
-		})
-		for i, r := range buckets.Dirty {
-			name := filepath.Base(r.Path)
-			if r.BehindRemote > 0 {
-				noun := "commits"
-				if r.BehindRemote == 1 {
-					noun = "commit"
-				}
-				dirty[i] = fmt.Sprintf("%s (also %d %s behind)", name, r.BehindRemote, noun)
-			} else {
-				dirty[i] = name
-			}
-		}
-		printDetailLines(dirty)
+		printDetailLines(dirtyLines(buckets.Dirty))
 		actionable++
 	}
 	if h.OnNonDefaultBranch > 0 {
 		fmt.Printf("  %s %3d on non-default branch\n",
 			yellow.Sprint("!!"), h.OnNonDefaultBranch)
-		nonDefault := make([]string, len(buckets.NonDefault))
-		sort.Slice(buckets.NonDefault, func(i, j int) bool {
-			return filepath.Base(buckets.NonDefault[i].Path) < filepath.Base(buckets.NonDefault[j].Path)
-		})
-		for i, r := range buckets.NonDefault {
-			name := filepath.Base(r.Path)
-			switch {
-			case r.CurrentBranch == "":
-				nonDefault[i] = fmt.Sprintf("%s (detached HEAD)", name)
-			case r.IsMergedBranch:
-				nonDefault[i] = fmt.Sprintf("%s (%s, merged)", name, r.CurrentBranch)
-			default:
-				nonDefault[i] = fmt.Sprintf("%s (%s)", name, r.CurrentBranch)
-			}
-		}
-		printDetailLines(nonDefault)
+		printDetailLines(nonDefaultLines(buckets.NonDefault))
 		actionable++
 	}
+	return actionable
+}
 
-	// Branch Cleanup section.
-	b := r.Branches
-	if b.MergedBranches > 0 || b.StaleBranches > 0 {
-		fmt.Printf("\n%s\n", bold.Sprint("Branch Cleanup:"))
-		if b.MergedBranches > 0 {
-			fmt.Printf("  %s %3d merged branches across %d repos   %s\n",
-				yellow.Sprint("!!"), b.MergedBranches, b.MergedRepos,
-				dim.Sprint("(run: katazuke branches --merged)"))
-			lines := make([]string, len(b.MergedByRepo))
-			for i, rc := range b.MergedByRepo {
-				noun := "branches"
-				if rc.Count == 1 {
-					noun = "branch"
-				}
-				lines[i] = fmt.Sprintf("%s (%d %s)", rc.RepoName, rc.Count, noun)
-			}
-			printDetailLines(lines)
-			actionable++
-		}
-		if b.StaleBranches > 0 {
-			fmt.Printf("  %s %3d stale branches across %d repos    %s\n",
-				yellow.Sprint("!!"), b.StaleBranches, b.StaleRepos,
-				dim.Sprintf("(run: katazuke branches --stale --stale-days=%d)", r.StaleDays))
-			lines := make([]string, len(b.StaleByRepo))
-			for i, rc := range b.StaleByRepo {
-				noun := "branches"
-				if rc.Count == 1 {
-					noun = "branch"
-				}
-				lines[i] = fmt.Sprintf("%s (%d %s)", rc.RepoName, rc.Count, noun)
-			}
-			printDetailLines(lines)
-			actionable++
+func conflictedLines(repos []audit.RepoHealth) []string {
+	slices.SortFunc(repos, byRepoName)
+	lines := make([]string, len(repos))
+	for i, rh := range repos {
+		lines[i] = fmt.Sprintf("%s (mid-%s)", filepath.Base(rh.Path), rh.ConflictState)
+	}
+	return lines
+}
+
+func behindLines(repos []audit.RepoHealth) []string {
+	slices.SortFunc(repos, func(a, b audit.RepoHealth) int {
+		return cmp.Compare(b.BehindRemote, a.BehindRemote)
+	})
+	lines := make([]string, len(repos))
+	for i, rh := range repos {
+		lines[i] = fmt.Sprintf("%s (%d %s behind)", filepath.Base(rh.Path),
+			rh.BehindRemote, plural(rh.BehindRemote, "commit", "commits"))
+	}
+	return lines
+}
+
+func dirtyLines(repos []audit.RepoHealth) []string {
+	slices.SortFunc(repos, byRepoName)
+	lines := make([]string, len(repos))
+	for i, rh := range repos {
+		lines[i] = filepath.Base(rh.Path)
+		if rh.BehindRemote > 0 {
+			lines[i] += fmt.Sprintf(" (also %d %s behind)",
+				rh.BehindRemote, plural(rh.BehindRemote, "commit", "commits"))
 		}
 	}
+	return lines
+}
 
-	// Non-Git Directories section.
-	if len(r.NonGitDirs) > 0 {
-		fmt.Printf("\n%s\n", bold.Sprintf("Non-Git Directories (%d found):", len(r.NonGitDirs)))
-		for _, d := range r.NonGitDirs {
-			fmt.Printf("  %-20s %8s  %d files\n",
-				d.Name, formatSize(d.Size), d.FileCount)
+func nonDefaultLines(repos []audit.RepoHealth) []string {
+	slices.SortFunc(repos, byRepoName)
+	lines := make([]string, len(repos))
+	for i, rh := range repos {
+		name := filepath.Base(rh.Path)
+		switch {
+		case rh.CurrentBranch == "":
+			lines[i] = fmt.Sprintf("%s (detached HEAD)", name)
+		case rh.IsMergedBranch:
+			lines[i] = fmt.Sprintf("%s (%s, merged)", name, rh.CurrentBranch)
+		default:
+			lines[i] = fmt.Sprintf("%s (%s)", name, rh.CurrentBranch)
 		}
-		fmt.Printf("  %s\n", dim.Sprint("(run: katazuke audit --non-git for details)"))
+	}
+	return lines
+}
+
+// printBranchSection prints the Branch Cleanup section, if there is anything
+// to clean up, and returns the number of actionable lines it reported.
+func printBranchSection(b audit.BranchSummary, staleDays int) int {
+	if b.MergedBranches == 0 && b.StaleBranches == 0 {
+		return 0
+	}
+	actionable := 0
+	fmt.Printf("\n%s\n", bold.Sprint("Branch Cleanup:"))
+	if b.MergedBranches > 0 {
+		fmt.Printf("  %s %3d merged branches across %d repos   %s\n",
+			yellow.Sprint("!!"), b.MergedBranches, b.MergedRepos,
+			dim.Sprint("(run: katazuke branches --merged)"))
+		printDetailLines(branchCountLines(b.MergedByRepo))
 		actionable++
 	}
-
-	// Summary line.
-	fmt.Println()
-	if actionable > 0 {
-		noun := "items"
-		if actionable == 1 {
-			noun = "item"
-		}
-		fmt.Printf("%s\n", bold.Sprintf("%d actionable %s found.", actionable, noun))
-	} else {
-		fmt.Printf("%s\n", green.Sprint("Workspace is clean."))
+	if b.StaleBranches > 0 {
+		fmt.Printf("  %s %3d stale branches across %d repos    %s\n",
+			yellow.Sprint("!!"), b.StaleBranches, b.StaleRepos,
+			dim.Sprintf("(run: katazuke branches --stale --stale-days=%d)", staleDays))
+		printDetailLines(branchCountLines(b.StaleByRepo))
+		actionable++
 	}
+	return actionable
+}
+
+func branchCountLines(counts []audit.RepoBranchCount) []string {
+	lines := make([]string, len(counts))
+	for i, rc := range counts {
+		lines[i] = fmt.Sprintf("%s (%d %s)", rc.RepoName, rc.Count, plural(rc.Count, "branch", "branches"))
+	}
+	return lines
+}
+
+// printNonGitSection lists non-git directories and returns 1 if there were
+// any, 0 otherwise.
+func printNonGitSection(dirs []audit.NonRepoDir) int {
+	if len(dirs) == 0 {
+		return 0
+	}
+	fmt.Printf("\n%s\n", bold.Sprintf("Non-Git Directories (%d found):", len(dirs)))
+	for _, d := range dirs {
+		fmt.Printf("  %-20s %8s  %d files\n",
+			d.Name, formatSize(d.Size), d.FileCount)
+	}
+	fmt.Printf("  %s\n", dim.Sprint("(run: katazuke audit --non-git for details)"))
+	return 1
 }
 
 func (c *AuditCmd) runNonGit(globals *CLI) error {
@@ -494,7 +505,7 @@ func promptNonGitActions(dirs []audit.NonRepoDir, ml *metrics.Logger, ol *oplog.
 }
 
 func moveToQuarantine(src, dest string) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 		return fmt.Errorf("creating quarantine directory: %w", err)
 	}
 	return os.Rename(src, dest)
