@@ -7,8 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/huh"
-	"github.com/fatih/color"
+	"charm.land/huh/v2"
 	"github.com/goccy/go-yaml"
 
 	"github.com/agrahamlincoln/katazuke/internal/config"
@@ -45,8 +44,6 @@ func (c *InitCmd) Run(globals *CLI) error {
 		return fmt.Errorf("init: %s is not a directory", dir)
 	}
 
-	dim := color.New(color.FgHiBlack)
-
 	fmt.Printf("Scanning %s...\n\n", dir)
 
 	dirs, err := classifyChildren(dir)
@@ -54,7 +51,7 @@ func (c *InitCmd) Run(globals *CLI) error {
 		return fmt.Errorf("scanning directory: %w", err)
 	}
 
-	printDirSummary(dirs, dim)
+	printDirSummary(dirs)
 
 	groupCandidates := findGroupCandidates(dirs)
 	if len(groupCandidates) == 0 {
@@ -93,7 +90,6 @@ func (c *InitCmd) Run(globals *CLI) error {
 	previewIndex(yamlBytes, dirs, selectedGroups, selectedIgnores)
 
 	if globals.DryRun {
-		bold := color.New(color.Bold)
 		fmt.Println(bold.Sprint("Dry run -- no changes made."))
 		return nil
 	}
@@ -102,7 +98,7 @@ func (c *InitCmd) Run(globals *CLI) error {
 }
 
 // printDirSummary displays the classified directory listing.
-func printDirSummary(dirs []dirInfo, dim *color.Color) {
+func printDirSummary(dirs []dirInfo) {
 	maxLen := 0
 	for _, d := range dirs {
 		name := d.Name
@@ -205,9 +201,6 @@ func promptIgnores(dirs []dirInfo, selectedGroups []string, existing scanner.Ind
 
 // previewIndex prints the generated YAML and discovery count.
 func previewIndex(yamlBytes []byte, dirs []dirInfo, groups, ignores []string) {
-	bold := color.New(color.Bold)
-	dim := color.New(color.FgHiBlack)
-
 	fmt.Printf("\n%s\n\n", bold.Sprint("Generated .katazuke:"))
 	for _, line := range strings.Split(strings.TrimRight(string(yamlBytes), "\n"), "\n") {
 		fmt.Printf("  %s\n", line)

@@ -135,7 +135,7 @@ func TestInit_GeneratedIndexWorksWithScanner(t *testing.T) {
 
 	// Run branches --merged --dry-run to verify scanner picks up correct repos.
 	cmd := exec.Command(binaryPath(t),
-		"branches", "--merged", "--dry-run",
+		"branches", "--merged", "--dry-run", "--global",
 		"--projects-dir", root)
 	output, err := cmd.CombinedOutput()
 	outputStr := string(output)

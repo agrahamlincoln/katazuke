@@ -8,9 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/huh/v2"
 	"github.com/alecthomas/kong"
-	"github.com/charmbracelet/huh"
-	"github.com/fatih/color"
 
 	"github.com/agrahamlincoln/katazuke/internal/branches"
 	"github.com/agrahamlincoln/katazuke/internal/config"
@@ -168,9 +167,6 @@ func (c *BranchesCmd) runMerged(globals *CLI) error {
 const mergedSummaryThreshold = 25
 
 func printMergedSummary(merged []branches.MergedBranch) {
-	bold := color.New(color.Bold)
-	dim := color.New(color.FgHiBlack)
-
 	fmt.Printf("\n%s\n\n", bold.Sprintf("Found %d merged branch(es):", len(merged)))
 
 	if len(merged) > mergedSummaryThreshold {
@@ -303,12 +299,6 @@ type branchToDelete struct {
 // git branch -D (force) is used for that specific branch. Successful
 // operations are logged to the oplog with the branch SHA for recovery.
 func deleteBranches(toDelete []branchToDelete, deleteRemote bool, ol *oplog.Logger) error {
-	bold := color.New(color.Bold)
-	green := color.New(color.FgGreen)
-	yellow := color.New(color.FgYellow)
-	red := color.New(color.FgRed)
-	dim := color.New(color.FgHiBlack)
-
 	var localFailed []string
 	var remoteFailed []string
 	total := len(toDelete)
@@ -505,7 +495,6 @@ type prCheckResult struct {
 func filterByPRStatus(stale []branches.StaleBranch, gh *ghclient.Client, workers int) []branches.StaleBranch {
 	slog.Debug("checking PR status for stale branches", "count", len(stale))
 
-	dim := color.New(color.FgHiBlack)
 	fmt.Printf("Checking PR status for %d branches...\n", len(stale))
 
 	results := parallel.Run(stale, workers, func(s branches.StaleBranch) prCheckResult {
@@ -568,9 +557,6 @@ func filterByPRStatus(stale []branches.StaleBranch, gh *ghclient.Client, workers
 // printStaleAnalysisSummary displays what criteria were checked to determine
 // branch safety, helping users understand why branches were categorized.
 func printStaleAnalysisSummary(stale []branches.StaleBranch, staleDays int) {
-	bold := color.New(color.Bold)
-	green := color.New(color.FgGreen)
-
 	// Count how many branches have remotes and are own branches.
 	hasRemote := 0
 	ownBranch := 0
@@ -593,10 +579,6 @@ func printStaleAnalysisSummary(stale []branches.StaleBranch, staleDays int) {
 }
 
 func printStaleSummary(stale []branches.StaleBranch) {
-	bold := color.New(color.Bold)
-	dim := color.New(color.FgHiBlack)
-	yellow := color.New(color.FgYellow)
-
 	fmt.Printf("\n%s\n\n", bold.Sprintf("Found %d stale branch(es):", len(stale)))
 
 	currentRepo := ""
@@ -652,7 +634,6 @@ func printRepoCount(verb string, count int, isLocal bool, suffix string) {
 // progressPrinter returns a callback that displays an inline progress
 // counter. The line is cleared when all items complete.
 func progressPrinter() func(completed, total int) {
-	dim := color.New(color.FgHiBlack)
 	return func(completed, total int) {
 		remaining := total - completed
 		if remaining > 0 {

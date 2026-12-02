@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fatih/color"
-
 	"github.com/agrahamlincoln/katazuke/internal/oplog"
 )
 
@@ -28,9 +26,6 @@ func (c *LogCmd) Run(_ *CLI) error {
 		fmt.Printf("No operations in the last %d days.\n", c.Days)
 		return nil
 	}
-
-	bold := color.New(color.Bold)
-	dim := color.New(color.FgHiBlack)
 
 	fmt.Printf("Operations from the last %d days:\n\n", c.Days)
 

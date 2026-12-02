@@ -8,8 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/charmbracelet/huh"
-	"github.com/fatih/color"
+	"charm.land/huh/v2"
 
 	"github.com/agrahamlincoln/katazuke/internal/audit"
 	"github.com/agrahamlincoln/katazuke/internal/branches"
@@ -172,7 +171,6 @@ func sortRepoBranchCounts(counts map[string]int) []audit.RepoBranchCount {
 const maxDetailLines = 5
 
 func printDetailLines(lines []string) {
-	dim := color.New(color.FgHiBlack)
 	limit := min(len(lines), maxDetailLines)
 	for _, line := range lines[:limit] {
 		fmt.Printf("         %s\n", dim.Sprint(line))
@@ -183,12 +181,6 @@ func printDetailLines(lines []string) {
 }
 
 func printDashboard(r audit.DashboardResult) {
-	bold := color.New(color.Bold)
-	green := color.New(color.FgGreen)
-	yellow := color.New(color.FgYellow)
-	red := color.New(color.FgRed)
-	dim := color.New(color.FgHiBlack)
-
 	h := r.RepoHealth
 	buckets := audit.ReposByBucket(r.HealthDetails)
 	actionable := 0
@@ -385,9 +377,6 @@ func (c *AuditCmd) runNonGit(globals *CLI) error {
 		return nil
 	}
 
-	bold := color.New(color.Bold)
-	dim := color.New(color.FgHiBlack)
-
 	fmt.Printf("\n%s\n\n", bold.Sprintf("Found %d non-repository directory(ies):", len(dirs)))
 
 	for _, d := range dirs {
@@ -414,11 +403,6 @@ const (
 )
 
 func promptNonGitActions(dirs []audit.NonRepoDir, ml *metrics.Logger, ol *oplog.Logger) error {
-	bold := color.New(color.Bold)
-	green := color.New(color.FgGreen)
-	red := color.New(color.FgRed)
-	yellow := color.New(color.FgYellow)
-
 	quarantineDir, err := defaultQuarantinePath()
 	if err != nil {
 		return fmt.Errorf("resolving quarantine path: %w", err)

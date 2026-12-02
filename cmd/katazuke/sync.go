@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/fatih/color"
-
 	"github.com/agrahamlincoln/katazuke/internal/config"
 	ghclient "github.com/agrahamlincoln/katazuke/internal/github"
 	"github.com/agrahamlincoln/katazuke/internal/merge"
@@ -78,12 +76,6 @@ func (c *SyncCmd) Run(globals *CLI) error {
 	workers := cfg.Workers
 	slog.Debug("using worker pool", "workers", workers)
 	printRepoCount("Syncing", len(repoPaths), isLocal, "...\n")
-
-	green := color.New(color.FgGreen)
-	yellow := color.New(color.FgYellow)
-	red := color.New(color.FgRed)
-	bold := color.New(color.Bold)
-	dim := color.New(color.FgHiBlack)
 
 	gh := ghclient.NewClient(cfg.GithubToken)
 	detector := merge.NewDetector(merge.RealGitChecker{}, gh)

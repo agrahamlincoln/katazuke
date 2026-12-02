@@ -6,8 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/charmbracelet/huh"
-	"github.com/fatih/color"
+	"charm.land/huh/v2"
 
 	"github.com/agrahamlincoln/katazuke/internal/config"
 	"github.com/agrahamlincoln/katazuke/internal/github"
@@ -94,7 +93,6 @@ func (c *ReposCmd) runAll(globals *CLI) error {
 	}
 	_ = ml.LogCommand("repos", flags)
 
-	bold := color.New(color.Bold)
 	workers := cfg.Workers
 	slog.Debug("using worker pool", "workers", workers)
 
@@ -194,7 +192,6 @@ func (c *ReposCmd) runMerged(globals *CLI) error {
 	printMergedRepos(mergedRepos)
 
 	if globals.DryRun {
-		bold := color.New(color.Bold)
 		fmt.Println(bold.Sprint("Dry run -- no changes made."))
 		return nil
 	}
@@ -242,7 +239,6 @@ func (c *ReposCmd) runArchived(globals *CLI) error {
 	printArchivedRepos(archived)
 
 	if globals.DryRun {
-		bold := color.New(color.Bold)
 		fmt.Println(bold.Sprint("Dry run -- no changes made."))
 		return nil
 	}
@@ -251,10 +247,6 @@ func (c *ReposCmd) runArchived(globals *CLI) error {
 }
 
 func printMergedRepos(mergedRepos []repos.MergedBranchRepo) {
-	bold := color.New(color.Bold)
-	green := color.New(color.FgGreen)
-	yellow := color.New(color.FgYellow)
-
 	fmt.Printf("%s\n\n", bold.Sprintf("Found %d repo(s) on merged branches:", len(mergedRepos)))
 
 	for _, r := range mergedRepos {
@@ -331,9 +323,6 @@ func promptMergedRepoActions(mergedRepos []repos.MergedBranchRepo, ml *metrics.L
 		return fmt.Errorf("prompt failed: %w", err)
 	}
 
-	bold := color.New(color.Bold)
-	green := color.New(color.FgGreen)
-	red := color.New(color.FgRed)
 	switched := 0
 
 	for _, r := range switchable {
@@ -378,10 +367,6 @@ func promptMergedRepoActions(mergedRepos []repos.MergedBranchRepo, ml *metrics.L
 }
 
 func printArchivedRepos(archived []repos.ArchivedRepo) {
-	bold := color.New(color.Bold)
-	yellow := color.New(color.FgYellow)
-	green := color.New(color.FgGreen)
-
 	fmt.Printf("%s\n\n", bold.Sprintf("Found %d archived repo(s):", len(archived)))
 
 	for _, r := range archived {
@@ -397,10 +382,6 @@ func printArchivedRepos(archived []repos.ArchivedRepo) {
 }
 
 func promptArchivedRepoActions(archived []repos.ArchivedRepo, ml *metrics.Logger, ol *oplog.Logger) error {
-	red := color.New(color.FgRed)
-	green := color.New(color.FgGreen)
-	bold := color.New(color.Bold)
-
 	// Filter to only removable repos (clean working tree).
 	var removable []repos.ArchivedRepo
 	for _, r := range archived {
