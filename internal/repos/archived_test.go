@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/agrahamlincoln/katazuke/internal/repos"
@@ -24,16 +25,41 @@ func (m *mockChecker) IsArchived(owner, repo string) (bool, error) {
 	return m.archived[key], nil
 }
 
-// initRepoWithRemote creates a git repo at path with a GitHub remote.
-func initRepoWithRemote(t *testing.T, path, remoteURL string) {
+// initRepoWithRemote creates a git repo at path with a GitHub-style origin
+// URL and pushes an initial commit. It returns the bare repository that
+// stands in for origin.
+func initRepoWithRemote(t *testing.T, path, remoteURL string) string {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o750); err != nil {
 		t.Fatalf("mkdir %s: %v", path, err)
 	}
 	gitInit(t, path)
 	gitRun(t, path, "remote", "add", "origin", remoteURL)
-	// Create an initial commit so status works.
+	bare := fakeSSHOrigin(t, path)
 	gitRun(t, path, "commit", "--allow-empty", "-m", "initial")
+	gitRun(t, path, "push", "-q", "origin", "HEAD")
+	return bare
+}
+
+// fakeSSHOrigin creates a local bare repository and points the repo's ssh
+// command at a script that serves it, so fetch and push against a
+// git@github.com URL work offline. It returns the bare repository's path.
+func fakeSSHOrigin(t *testing.T, repoPath string) string {
+	t.Helper()
+	dir := t.TempDir()
+	bare := filepath.Join(dir, "origin.git")
+	gitRun(t, dir, "init", "-q", "--bare", bare)
+	script := filepath.Join(dir, "fake-ssh")
+	// git runs: <ssh> [options] host "git-upload-pack 'owner/repo.git'".
+	body := "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n" +
+		"git-upload-pack*) exec git-upload-pack '" + bare + "' ;;\n" +
+		"git-receive-pack*) exec git-receive-pack '" + bare + "' ;;\n" +
+		"esac\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil { // #nosec G306 -- test script must be executable
+		t.Fatal(err)
+	}
+	gitRun(t, repoPath, "config", "core.sshCommand", script)
+	return bare
 }
 
 // initRepoNoRemote creates a git repo at path without a remote.
@@ -151,5 +177,60 @@ func TestFindArchivedEmpty(t *testing.T) {
 	result := repos.FindArchived(nil, checker, 1, nil)
 	if len(result) != 0 {
 		t.Fatalf("expected 0 results for empty input, got %d", len(result))
+	}
+}
+
+func TestFindArchivedUnpushedWork(t *testing.T) {
+	root := t.TempDir()
+	newArchived := func(name string) (path, bare string) {
+		path = filepath.Join(root, name)
+		bare = initRepoWithRemote(t, path, "git@github.com:owner/"+name+".git")
+		return path, bare
+	}
+
+	pushed, _ := newArchived("pushed")
+
+	stashed, _ := newArchived("stashed")
+	if err := os.WriteFile(filepath.Join(stashed, "wip.txt"), []byte("wip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, stashed, "stash", "push", "-u", "-q")
+
+	// The branch was pushed and later deleted on the remote, so only the
+	// stale remote-tracking ref still contains its commit.
+	stale, staleBare := newArchived("stale")
+	gitRun(t, stale, "switch", "-q", "-c", "feature")
+	gitRun(t, stale, "commit", "--allow-empty", "-q", "-m", "feature work")
+	gitRun(t, stale, "push", "-q", "origin", "feature")
+	gitRun(t, stale, "switch", "-q", "-")
+	gitRun(t, staleBare, "branch", "-q", "-D", "feature")
+
+	unreachable, _ := newArchived("unreachable")
+	gitRun(t, unreachable, "config", "core.sshCommand", "false")
+
+	checker := &mockChecker{archived: map[string]bool{
+		"owner/pushed": true, "owner/stashed": true, "owner/stale": true, "owner/unreachable": true,
+	}}
+	result := repos.FindArchived([]string{pushed, stashed, stale, unreachable}, checker, 1, nil)
+	if len(result) != 4 {
+		t.Fatalf("expected 4 archived repos, got %d: %+v", len(result), result)
+	}
+
+	want := map[string][]string{
+		"pushed":      nil,
+		"stashed":     {"1 stash entry"},
+		"stale":       {"1 commit not pushed to any remote"},
+		"unreachable": {"could not fetch origin to confirm all commits are pushed"},
+	}
+	for _, r := range result {
+		if !r.IsClean {
+			t.Errorf("%s: expected a clean working tree", r.Name)
+		}
+		if !slices.Equal(r.Unpushed, want[r.Name]) {
+			t.Errorf("%s: Unpushed = %q, want %q", r.Name, r.Unpushed, want[r.Name])
+		}
+		if got, wantRemovable := r.Removable(), want[r.Name] == nil; got != wantRemovable {
+			t.Errorf("%s: Removable() = %v, want %v", r.Name, got, wantRemovable)
+		}
 	}
 }

@@ -75,6 +75,22 @@ func (r *RealGitOps) StashPush(repoPath, message string) (bool, error) {
 	return git.StashPush(repoPath, message)
 }
 
+// StashCreate records local changes as a stash commit without touching
+// the working tree or the stash list.
+func (r *RealGitOps) StashCreate(repoPath string) (string, error) {
+	return git.StashCreate(repoPath)
+}
+
+// WouldConflict reports whether merging theirs into ours would conflict.
+func (r *RealGitOps) WouldConflict(repoPath, ours, theirs string) (bool, error) {
+	return git.WouldConflict(repoPath, ours, theirs)
+}
+
+// ResetMerge clears a conflicted merge or stash apply back to HEAD.
+func (r *RealGitOps) ResetMerge(repoPath string) error {
+	return git.ResetMerge(repoPath)
+}
+
 // StashPop applies and removes the most recent stash entry.
 func (r *RealGitOps) StashPop(repoPath string) error {
 	return git.StashPop(repoPath)

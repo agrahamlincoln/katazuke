@@ -1,6 +1,8 @@
 package branches_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -378,5 +380,124 @@ func TestFindStale_IsLocalOnly(t *testing.T) {
 	}
 	if !results[0].IsLocalOnly {
 		t.Error("expected branch to be marked as local-only")
+	}
+}
+
+// findOnlyStale returns the single stale branch FindStale reports for repo.
+func findOnlyStale(t *testing.T, repo *helpers.TestRepo) branches.StaleBranch {
+	t.Helper()
+	results, err := branches.FindStale([]string{repo.Path}, 30*24*time.Hour, merge.GitOnlyDetector(), 1, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected 1 stale branch, got %d: %+v", len(results), results)
+	}
+	return results[0]
+}
+
+func staleCommit(repo *helpers.TestRepo, name string) {
+	repo.WriteFile(name, name)
+	repo.AddFile(name)
+	repo.CommitWithDate("add "+name, time.Now().Add(-60*24*time.Hour))
+}
+
+// IsOwnBranch lets katazuke preselect a branch and delete its remote, so
+// anything short of positive proof of sole authorship must report false.
+func TestFindStale_IsOwnBranchFailsClosed(t *testing.T) {
+	t.Run("identity unknown", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+		repo := helpers.NewTestRepo(t, "no-identity")
+		repo.CreateBranch("feature/x")
+		staleCommit(repo, "x.txt")
+		repo.Checkout("main")
+		gitRun(t, repo.Path, "config", "--unset", "user.email")
+
+		if findOnlyStale(t, repo).IsOwnBranch {
+			t.Error("with no user.email, the branch must not count as the user's own")
+		}
+	})
+
+	t.Run("other author locally", func(t *testing.T) {
+		repo := helpers.NewTestRepo(t, "other-local")
+		repo.CreateBranch("feature/x")
+		staleCommit(repo, "mine.txt")
+		repo.WriteFile("theirs.txt", "theirs")
+		repo.AddFile("theirs.txt")
+		old := time.Now().Add(-60 * 24 * time.Hour).Format(time.RFC3339)
+		t.Setenv("GIT_COMMITTER_DATE", old)
+		gitRun(t, repo.Path, "commit", "-q", "-m", "theirs", "--author", "Other <other@example.com>", "--date", old)
+		repo.Checkout("main")
+
+		if findOnlyStale(t, repo).IsOwnBranch {
+			t.Error("a branch with another author's commits must not count as the user's own")
+		}
+	})
+
+	t.Run("other author only on the remote branch", func(t *testing.T) {
+		repo := helpers.NewTestRepo(t, "other-remote")
+		bare := filepath.Join(t.TempDir(), "origin.git")
+		gitRun(t, repo.Path, "init", "-q", "--bare", "-b", "main", bare)
+		repo.AddRemote("origin", bare)
+		repo.Push("origin", "main")
+
+		repo.CreateBranch("feature/x")
+		staleCommit(repo, "mine.txt")
+		repo.Push("origin", "feature/x")
+		repo.Checkout("main")
+
+		// A coworker pushes onto the branch; the local branch never sees it.
+		gitRun(t, repo.Path, "switch", "-q", "-c", "coworker", "origin/feature/x")
+		gitRun(t, repo.Path, "commit", "-q", "--allow-empty", "-m", "theirs", "--author", "Other <other@example.com>")
+		gitRun(t, repo.Path, "push", "-q", "origin", "coworker:feature/x")
+		gitRun(t, repo.Path, "switch", "-q", "main")
+		gitRun(t, repo.Path, "branch", "-q", "-D", "coworker")
+		gitRun(t, repo.Path, "fetch", "-q", "origin")
+
+		sb := findOnlyStale(t, repo)
+		if !sb.HasRemote {
+			t.Fatal("expected the branch to have a remote")
+		}
+		if sb.IsOwnBranch {
+			t.Error("deleting the remote would drop another author's commit; must not count as own")
+		}
+	})
+
+	t.Run("sole author locally and on the remote", func(t *testing.T) {
+		repo := helpers.NewTestRepo(t, "mine")
+		bare := filepath.Join(t.TempDir(), "origin.git")
+		gitRun(t, repo.Path, "init", "-q", "--bare", "-b", "main", bare)
+		repo.AddRemote("origin", bare)
+		repo.Push("origin", "main")
+		repo.CreateBranch("feature/x")
+		staleCommit(repo, "mine.txt")
+		repo.Push("origin", "feature/x")
+		repo.Checkout("main")
+
+		if !findOnlyStale(t, repo).IsOwnBranch {
+			t.Error("expected the branch to count as the user's own")
+		}
+	})
+}
+
+// A rebase or cherry-pick keeps the original author date but records the
+// committer date as now. The branch was just worked on, so it is not stale.
+func TestFindStale_UsesCommitterDate(t *testing.T) {
+	repo := helpers.NewTestRepo(t, "rebased")
+	repo.CreateBranch("feature/rebased")
+	repo.WriteFile("r.txt", "r")
+	repo.AddFile("r.txt")
+	// --date sets only the author date; the committer date stays now.
+	gitRun(t, repo.Path, "commit", "-q", "-m", "old work, rebased today",
+		"--date", time.Now().Add(-90*24*time.Hour).Format(time.RFC3339))
+	repo.Checkout("main")
+
+	results, err := branches.FindStale([]string{repo.Path}, 30*24*time.Hour, merge.GitOnlyDetector(), 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 0 {
+		t.Errorf("branch committed today must not be stale, got %+v", results)
 	}
 }

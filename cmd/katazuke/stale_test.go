@@ -5,6 +5,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/agrahamlincoln/katazuke/internal/branches"
+	ghclient "github.com/agrahamlincoln/katazuke/internal/github"
+	"github.com/agrahamlincoln/katazuke/test/helpers"
 )
 
 func TestCategorizeStaleBranches(t *testing.T) {
@@ -113,5 +115,31 @@ func TestTruncate(t *testing.T) {
 				t.Errorf("truncate(%q, %d) = %q, not valid UTF-8", tt.in, tt.max, got)
 			}
 		})
+	}
+}
+
+// A branch whose PR state could not be fetched may have an open PR, and
+// deleting its remote would close that PR. It must not be preselected.
+func TestFilterByPRStatus_UncheckedBranchIsNotSafe(t *testing.T) {
+	repo := helpers.NewTestRepo(t, "pr-unknown")
+	repo.AddRemote("origin", "git@github.com:owner/pr-unknown.git")
+	stale := []branches.StaleBranch{{
+		RepoPath: repo.Path, RepoName: "pr-unknown", Branch: "feature",
+		HasRemote: true, IsOwnBranch: true,
+	}}
+
+	// The zero Client has no API access, like a run without gh auth.
+	var got []branches.StaleBranch
+	captureStdout(t, func() { got = filterByPRStatus(stale, &ghclient.Client{}, 1) })
+	if len(got) != 1 {
+		t.Fatalf("expected the branch to stay listed for review, got %+v", got)
+	}
+
+	safe, _, review := categorizeStaleBranches(got)
+	if len(safe) != 0 || len(review) != 1 {
+		t.Errorf("unchecked PR: safe=%d review=%d, want safe=0 review=1", len(safe), len(review))
+	}
+	if safeToDeleteRemote(got[0]) {
+		t.Error("must not delete the remote of a branch whose PR state is unknown")
 	}
 }

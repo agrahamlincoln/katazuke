@@ -36,6 +36,9 @@ type StaleBranch struct {
 	PRNumber int
 	// PRMergedAt is the timestamp when the PR was merged.
 	PRMergedAt time.Time
+	// PRUnchecked is true when the branch has a GitHub remote but its PR
+	// state could not be fetched, so it may still have an open PR.
+	PRUnchecked bool
 }
 
 // Label returns a display string for the stale branch in the form "repo: branch".
@@ -161,26 +164,35 @@ func staleBranchFor(repoPath string, scan repoBranchScan, branch, userEmail stri
 		HasRemote:         hasRemote,
 		IsLocalOnly:       !hasRemote && !git.HasUpstream(repoPath, branch),
 		IsAutomation:      IsAutomationBranch(branch),
-		IsOwnBranch:       checkAuthorship(repoPath, branch, scan.defaultBranch, userEmail, scan.name),
+		IsOwnBranch:       checkAuthorship(repoPath, scan.defaultBranch, userEmail, scan.name, authorshipRefs(branch, hasRemote)...),
 	}, true
 }
 
-// checkAuthorship returns true if all commits on branch (since diverging from
-// base) were authored by the given email. Returns true if the email is empty
-// (can't determine identity) or if the branch has no unique commits (diverged
-// at the same point).
-func checkAuthorship(repoPath, branch, base, userEmail, repoName string) bool {
-	if userEmail == "" {
-		return true
+// authorshipRefs lists the refs whose commits a delete would drop: the
+// local branch and, when it exists, its remote-tracking branch, which may
+// hold commits pushed by others.
+func authorshipRefs(branch string, hasRemote bool) []string {
+	if hasRemote {
+		return []string{branch, "refs/remotes/origin/" + branch}
 	}
-	authors, err := git.CommitAuthors(repoPath, branch, base)
+	return []string{branch}
+}
+
+// checkAuthorship reports whether userEmail authored every commit on the
+// given refs since they diverged from base. Callers use the answer to
+// delete the branch's remote, so it is false whenever authorship cannot be
+// confirmed: unknown identity or a failed log. A branch with no commits
+// of its own is the user's, since deleting it loses nothing.
+func checkAuthorship(repoPath, base, userEmail, repoName string, refs ...string) bool {
+	if userEmail == "" {
+		slog.Debug("user.email not set, cannot confirm authorship", "repo", repoName)
+		return false
+	}
+	authors, err := git.CommitAuthors(repoPath, base, refs...)
 	if err != nil {
 		slog.Debug("could not check commit authors",
-			"repo", repoName, "branch", branch, "error", err)
-		return true
-	}
-	if len(authors) == 0 {
-		return true
+			"repo", repoName, "refs", refs, "error", err)
+		return false
 	}
 	for _, a := range authors {
 		if !strings.EqualFold(a, userEmail) {

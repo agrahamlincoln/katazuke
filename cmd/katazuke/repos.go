@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"charm.land/huh/v2"
@@ -372,26 +373,29 @@ func printArchivedRepos(archived []repos.ArchivedRepo) {
 	for _, r := range archived {
 		fmt.Printf("  %s/%s\n", r.Owner, r.Repo)
 		fmt.Printf("    Path: %s\n", r.Path)
-		if r.IsClean {
-			fmt.Printf("    %s\n", green.Sprint("Status: clean working tree"))
-		} else {
+		switch {
+		case !r.IsClean:
 			fmt.Printf("    %s\n", yellow.Sprint("Status: uncommitted changes (will not be removed)"))
+		case len(r.Unpushed) > 0:
+			fmt.Printf("    %s\n", yellow.Sprintf("Status: %s (will not be removed)", strings.Join(r.Unpushed, ", ")))
+		default:
+			fmt.Printf("    %s\n", green.Sprint("Status: clean, everything pushed"))
 		}
 	}
 	fmt.Println()
 }
 
 func promptArchivedRepoActions(archived []repos.ArchivedRepo, ml *metrics.Logger, ol *oplog.Logger) error {
-	// Filter to only removable repos (clean working tree).
+	// Only offer repos whose removal cannot lose work.
 	var removable []repos.ArchivedRepo
 	for _, r := range archived {
-		if r.IsClean {
+		if r.Removable() {
 			removable = append(removable, r)
 		}
 	}
 
 	if len(removable) == 0 {
-		fmt.Println(red.Sprint("No archived repositories can be removed (all have uncommitted changes)."))
+		fmt.Println(red.Sprint("No archived repositories can be removed (all have local-only work)."))
 		return nil
 	}
 

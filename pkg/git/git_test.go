@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -638,7 +639,7 @@ func TestCommitAuthors(t *testing.T) {
 	repo.Commit("another commit by test user")
 	repo.Checkout("main")
 
-	authors, err := git.CommitAuthors(repo.Path, "feature/authored", "main")
+	authors, err := git.CommitAuthors(repo.Path, "main", "feature/authored")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -657,7 +658,7 @@ func TestCommitAuthors_NoUniqueCommits(t *testing.T) {
 	repo.CreateBranch("feature/same")
 	repo.Checkout("main")
 
-	authors, err := git.CommitAuthors(repo.Path, "feature/same", "main")
+	authors, err := git.CommitAuthors(repo.Path, "main", "feature/same")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -752,4 +753,212 @@ func TestHasUpstream_WithRemote(t *testing.T) {
 	if !git.HasUpstream(clonePath, "main") {
 		t.Error("expected main to have an upstream in a clone")
 	}
+}
+
+func TestIsAncestor(t *testing.T) {
+	repo := helpers.NewTestRepo(t, "ancestor")
+	base, err := git.RevParse(repo.Path, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.CreateBranch("feature")
+	repo.WriteFile("f.txt", "f")
+	repo.AddFile("f.txt")
+	repo.Commit("feature work")
+	tip, err := git.RevParse(repo.Path, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.Checkout("main")
+	repo.WriteFile("m.txt", "m")
+	repo.AddFile("m.txt")
+	repo.Commit("main work")
+
+	tests := []struct {
+		name                 string
+		ancestor, descendant string
+		want                 bool
+	}{
+		{name: "commit is its own ancestor", ancestor: tip, descendant: tip, want: true},
+		{name: "parent is ancestor", ancestor: base, descendant: tip, want: true},
+		{name: "branch name resolves", ancestor: "feature", descendant: tip, want: true},
+		{name: "descendant is not ancestor", ancestor: tip, descendant: base, want: false},
+		{name: "diverged", ancestor: "main", descendant: "feature", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := git.IsAncestor(repo.Path, tt.ancestor, tt.descendant)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("IsAncestor(%s, %s) = %v, want %v", tt.ancestor, tt.descendant, got, tt.want)
+			}
+		})
+	}
+
+	t.Run("unknown commit is an error", func(t *testing.T) {
+		missing := "abababababababababababababababababababab"
+		if got, err := git.IsAncestor(repo.Path, "feature", missing); err == nil {
+			t.Errorf("IsAncestor with a missing commit = %v, nil; want an error", got)
+		}
+	})
+}
+
+func TestWouldConflict(t *testing.T) {
+	repo := helpers.NewTestRepo(t, "conflict")
+	repo.WriteFile("file.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")
+	repo.AddFile("file.txt")
+	repo.Commit("numbers")
+
+	repo.CreateBranch("upstream")
+	repo.WriteFile("file.txt", "1\n2\n3\n4\n5\n6\n7\nUP8\n9\n")
+	repo.AddFile("file.txt")
+	repo.Commit("upstream edits line 8")
+	repo.Checkout("main")
+
+	stashFor := func(content string) string {
+		t.Helper()
+		repo.WriteFile("file.txt", content)
+		sha, err := git.StashCreate(repo.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sha == "" {
+			t.Fatal("StashCreate returned no commit for a dirty tree")
+		}
+		return sha
+	}
+
+	t.Run("separate lines merge cleanly", func(t *testing.T) {
+		got, err := git.WouldConflict(repo.Path, "upstream", stashFor("LOCAL1\n2\n3\n4\n5\n6\n7\n8\n9\n"))
+		if err != nil || got {
+			t.Errorf("WouldConflict = %v, %v; want false, nil", got, err)
+		}
+	})
+	t.Run("same line conflicts", func(t *testing.T) {
+		got, err := git.WouldConflict(repo.Path, "upstream", stashFor("1\n2\n3\n4\n5\n6\n7\nLOCAL8\n9\n"))
+		if err != nil || !got {
+			t.Errorf("WouldConflict = %v, %v; want true, nil", got, err)
+		}
+	})
+	t.Run("unknown commit is an error, not a conflict", func(t *testing.T) {
+		got, err := git.WouldConflict(repo.Path, "upstream", "abababababababababababababababababababab")
+		if err == nil {
+			t.Errorf("WouldConflict = %v, nil; want an error", got)
+		}
+	})
+	t.Run("StashCreate leaves the tree alone and is empty when clean", func(t *testing.T) {
+		repo.WriteFile("file.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")
+		clean, err := git.IsClean(repo.Path)
+		if err != nil || !clean {
+			t.Fatalf("expected clean tree after checkout, got %v, %v", clean, err)
+		}
+		sha, err := git.StashCreate(repo.Path)
+		if err != nil || sha != "" {
+			t.Errorf("StashCreate on a clean tree = %q, %v; want empty", sha, err)
+		}
+	})
+}
+
+func TestUnpushedWork(t *testing.T) {
+	newPushed := func(t *testing.T) *helpers.TestRepo {
+		t.Helper()
+		repo := helpers.NewTestRepo(t, "unpushed")
+		bare := filepath.Join(t.TempDir(), "origin.git")
+		if out, err := gitCmd(repo.Path, "init", "--bare", "-b", "main", bare).CombinedOutput(); err != nil {
+			t.Fatalf("init bare: %v\n%s", err, out)
+		}
+		repo.AddRemote("origin", bare)
+		repo.Push("origin", "main")
+		return repo
+	}
+	commit := func(repo *helpers.TestRepo, name string) {
+		repo.WriteFile(name, name)
+		repo.AddFile(name)
+		repo.Commit("add " + name)
+	}
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, repo *helpers.TestRepo)
+		want  []string
+	}{
+		{name: "everything pushed", setup: func(*testing.T, *helpers.TestRepo) {}},
+		{
+			name:  "commit ahead of origin",
+			setup: func(_ *testing.T, repo *helpers.TestRepo) { commit(repo, "ahead.txt") },
+			want:  []string{"1 commit not pushed to any remote"},
+		},
+		{
+			name: "local-only branch",
+			setup: func(_ *testing.T, repo *helpers.TestRepo) {
+				repo.CreateBranch("local-only")
+				commit(repo, "a.txt")
+				commit(repo, "b.txt")
+				repo.Checkout("main")
+			},
+			want: []string{"2 commits not pushed to any remote"},
+		},
+		{
+			name: "commit on detached HEAD",
+			setup: func(_ *testing.T, repo *helpers.TestRepo) {
+				repo.DetachHead()
+				commit(repo, "detached.txt")
+			},
+			want: []string{"1 commit not pushed to any remote"},
+		},
+		{
+			name: "stash entry",
+			setup: func(t *testing.T, repo *helpers.TestRepo) {
+				repo.WriteFile("README.md", "changed\n")
+				if out, err := gitCmd(repo.Path, "stash", "push").CombinedOutput(); err != nil {
+					t.Fatalf("stash: %v\n%s", err, out)
+				}
+			},
+			want: []string{"1 stash entry"},
+		},
+		{
+			name: "linked worktree",
+			setup: func(t *testing.T, repo *helpers.TestRepo) {
+				wt := filepath.Join(t.TempDir(), "wt")
+				if out, err := gitCmd(repo.Path, "worktree", "add", "-b", "wt-branch", wt).CombinedOutput(); err != nil {
+					t.Fatalf("worktree add: %v\n%s", err, out)
+				}
+			},
+			want: []string{"1 linked worktree"},
+		},
+		{
+			name: "worktree whose directory is gone",
+			setup: func(t *testing.T, repo *helpers.TestRepo) {
+				wt := filepath.Join(t.TempDir(), "gone")
+				if out, err := gitCmd(repo.Path, "worktree", "add", "--detach", wt).CombinedOutput(); err != nil {
+					t.Fatalf("worktree add: %v\n%s", err, out)
+				}
+				if err := os.RemoveAll(wt); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newPushed(t)
+			tt.setup(t, repo)
+			got, err := git.UnpushedWork(repo.Path)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("UnpushedWork = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// gitCmd builds a git command run in dir.
+func gitCmd(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...) // #nosec G204 -- test-controlled git arguments
+	cmd.Dir = dir
+	return cmd
 }

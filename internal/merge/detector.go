@@ -37,10 +37,12 @@ type DetectedBranch struct {
 // GitChecker defines the git operations needed for merge detection.
 // RemoteURL is included because the detector needs it to determine the
 // GitHub owner/repo for API fallback on non-git-merged branches.
+// IsAncestor lets it confirm a merged PR contains the local commits.
 type GitChecker interface {
 	IsMerged(repoPath, branch, base string) (bool, error)
 	MergedBranches(repoPath, base string) ([]string, error)
 	RemoteURL(repoPath, remote string) (string, error)
+	IsAncestor(repoPath, ancestor, descendant string) (bool, error)
 }
 
 // PRChecker defines the GitHub API operations needed for merge detection.
@@ -126,7 +128,7 @@ func (d *Detector) MergedBranches(repoPath, base string, allBranches []string) (
 			continue
 		}
 		info, merged := d.isPRMerged(owner, repo, branch)
-		if merged {
+		if merged && d.prHeadContains(repoPath, branch, info) {
 			result = append(result, DetectedBranch{
 				Name:           branch,
 				Method:         DetectedByGitHub,
@@ -179,6 +181,30 @@ func (d *Detector) checkPR(repoPath, branch string) bool {
 	if !ok {
 		return false
 	}
-	_, merged := d.isPRMerged(owner, repo, branch)
-	return merged
+	info, merged := d.isPRMerged(owner, repo, branch)
+	return merged && d.prHeadContains(repoPath, branch, info)
+}
+
+// prHeadContains reports whether the merged PR's head commit contains every
+// commit on the local branch. A merged PR only shows that a branch with this
+// name was merged once; the local branch may have commits added after the
+// merge, or the name may have been reused. Treating such a branch as merged
+// would force-delete unmerged work, so any doubt counts as no.
+func (d *Detector) prHeadContains(repoPath, branch string, info *github.PRInfo) bool {
+	if info.HeadSHA == "" {
+		slog.Debug("merged PR has no head SHA, not treating branch as merged",
+			"repo", repoPath, "branch", branch)
+		return false
+	}
+	contained, err := d.git.IsAncestor(repoPath, branch, info.HeadSHA)
+	if err != nil {
+		slog.Debug("could not compare branch with PR head, not treating as merged",
+			"repo", repoPath, "branch", branch, "head", info.HeadSHA, "error", err)
+		return false
+	}
+	if !contained {
+		slog.Debug("branch has commits outside its merged PR, not treating as merged",
+			"repo", repoPath, "branch", branch, "head", info.HeadSHA)
+	}
+	return contained
 }

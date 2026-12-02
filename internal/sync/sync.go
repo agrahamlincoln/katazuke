@@ -77,6 +77,9 @@ type GitOps interface {
 	MergeTree(repoPath string, base, local, remote string) (string, bool, error)
 	StashPush(repoPath string, message string) (bool, error)
 	StashPop(repoPath string) error
+	StashCreate(repoPath string) (string, error)
+	WouldConflict(repoPath, ours, theirs string) (bool, error)
+	ResetMerge(repoPath string) error
 	RebaseAbort(repoPath string) error
 	MergeAbort(repoPath string) error
 	RevListCount(repoPath, spec string) (int, error)
@@ -375,6 +378,16 @@ func syncDirty(repoPath, repoName, defaultBranch string, opts Options, git GitOp
 		return result
 	}
 
+	incoming := "incoming commits"
+	if countErr == nil {
+		incoming = fmt.Sprintf("%d incoming %s", behindCount, pluralCommit(behindCount))
+	}
+	if status, msg, ok := checkLocalChanges(repoPath, remoteRef, incoming, git); !ok {
+		result.Status = status
+		result.Message = msg
+		return result
+	}
+
 	if opts.DryRun {
 		result.Status = Skipped
 		if countErr == nil {
@@ -385,32 +398,10 @@ func syncDirty(repoPath, repoName, defaultBranch string, opts Options, git GitOp
 		return result
 	}
 
-	// Stash, pull, pop.
-	stashed, err := git.StashPush(repoPath, "katazuke: auto-stash before sync")
-	if err != nil {
+	if msg, ok := stashPullPop(repoPath, repoName, incoming, opts, git); !ok {
 		result.Status = Failed
-		result.Message = fmt.Sprintf("stash push failed: %v", err)
+		result.Message = msg
 		return result
-	}
-	slog.Debug("stash push completed", "repo", repoName, "created", stashed)
-
-	slog.Debug("pulling with stash", "repo", repoName, "strategy", opts.Strategy)
-	if err := git.Pull(repoPath, opts.Strategy); err != nil {
-		// Pull failed -- abort the partial pull to restore pre-pull state.
-		slog.Debug("aborting partial pull", "repo", repoName, "strategy", opts.Strategy)
-		abortPull(repoPath, opts.Strategy, git)
-		result.Status = Failed
-		result.Message = fmt.Sprintf("pull failed after stash (aborted, stash preserved): %v", err)
-		return result
-	}
-
-	if stashed {
-		slog.Debug("popping stash", "repo", repoName)
-		if err := git.StashPop(repoPath); err != nil {
-			result.Status = Failed
-			result.Message = fmt.Sprintf("stash pop failed (stash preserved): %v", err)
-			return result
-		}
 	}
 
 	result.Status = Synced
@@ -421,6 +412,80 @@ func syncDirty(repoPath, repoName, defaultBranch string, opts Options, git GitOp
 		result.Message = "pulled with auto-stash"
 	}
 	return result
+}
+
+// checkLocalChanges tests whether the uncommitted changes would conflict
+// with the incoming commits once stashed and popped. It works on a stash
+// commit that is never added to the stash list, so the repo is untouched.
+// When ok is false the repo must be left as it is, with status and msg
+// saying why.
+func checkLocalChanges(repoPath, remoteRef, incoming string, git GitOps) (status Status, msg string, ok bool) {
+	stashCommit, err := git.StashCreate(repoPath)
+	if err != nil {
+		return Failed, fmt.Sprintf("could not snapshot local changes: %v", err), false
+	}
+	if stashCommit == "" {
+		// Only untracked files: stash push will not touch them either.
+		return 0, "", true
+	}
+	conflict, err := git.WouldConflict(repoPath, remoteRef, stashCommit)
+	if err != nil {
+		return Failed, fmt.Sprintf("could not check local changes against %s: %v", remoteRef, err), false
+	}
+	if conflict {
+		return Skipped, fmt.Sprintf("local changes conflict with %s; left as-is", incoming), false
+	}
+	return 0, "", true
+}
+
+// stashPullPop stashes local changes, pulls, and re-applies them. Whatever
+// fails, it leaves no unmerged files behind and the user's changes either
+// in the working tree or in the stash, and the message says which.
+func stashPullPop(repoPath, repoName, incoming string, opts Options, git GitOps) (msg string, ok bool) {
+	stashed, err := git.StashPush(repoPath, "katazuke: auto-stash before sync")
+	if err != nil {
+		return fmt.Sprintf("stash push failed: %v", err), false
+	}
+	slog.Debug("stash push completed", "repo", repoName, "created", stashed)
+
+	slog.Debug("pulling with stash", "repo", repoName, "strategy", opts.Strategy)
+	if err := git.Pull(repoPath, opts.Strategy); err != nil {
+		// Pull failed -- abort the partial pull to restore pre-pull state,
+		// then put the local changes back where the user left them.
+		slog.Debug("aborting partial pull", "repo", repoName, "strategy", opts.Strategy)
+		abortPull(repoPath, opts.Strategy, git)
+		if stashed {
+			if popMsg := popStash(repoPath, git); popMsg != "" {
+				return fmt.Sprintf("pull failed (aborted): %v; %s", err, popMsg), false
+			}
+		}
+		return fmt.Sprintf("pull failed (aborted, local changes restored): %v", err), false
+	}
+
+	if stashed {
+		slog.Debug("popping stash", "repo", repoName)
+		if popMsg := popStash(repoPath, git); popMsg != "" {
+			return fmt.Sprintf("pulled %s, but %s", incoming, popMsg), false
+		}
+	}
+	return "", true
+}
+
+// popStash re-applies the auto-stash. If that conflicts, it resets the
+// conflicted files so the repo has no unmerged entries, which leaves the
+// changes in the stash. It returns "" on success, otherwise a message
+// saying where the user's changes are.
+func popStash(repoPath string, git GitOps) string {
+	popErr := git.StashPop(repoPath)
+	if popErr == nil {
+		return ""
+	}
+	if err := git.ResetMerge(repoPath); err != nil {
+		return fmt.Sprintf("stash pop failed (%v) and cleanup failed (%v); "+
+			"local changes are in the stash, resolve manually", popErr, err)
+	}
+	return "local changes conflict with them and are kept in the stash " +
+		"(run git stash pop to resolve)"
 }
 
 func pluralCommit(n int) string {

@@ -23,6 +23,16 @@ type ArchivedRepo struct {
 	Owner   string
 	Repo    string
 	IsClean bool
+	// Unpushed lists work that removing the repo would lose, such as
+	// unpushed commits, stash entries, or linked worktrees. It is only
+	// checked for clean repos.
+	Unpushed []string
+}
+
+// Removable reports whether the repo can be deleted without losing work:
+// a clean working tree and nothing that exists only locally.
+func (r ArchivedRepo) Removable() bool {
+	return r.IsClean && len(r.Unpushed) == 0
 }
 
 // FindArchived scans the given repository paths and checks their GitHub
@@ -85,11 +95,31 @@ func checkArchived(repoPath string, checker ArchiveChecker) *ArchivedRepo {
 		clean = false // assume dirty when in doubt
 	}
 
-	return &ArchivedRepo{
+	result := &ArchivedRepo{
 		Path:    repoPath,
 		Name:    name,
 		Owner:   owner,
 		Repo:    repo,
 		IsClean: clean,
 	}
+	if clean {
+		result.Unpushed = unpushedWork(repoPath, name)
+	}
+	return result
+}
+
+// unpushedWork refreshes the remote-tracking branches and lists what
+// removing the repo would lose. Failures become reasons too, so a repo is
+// only removable when the check positively finds nothing.
+func unpushedWork(repoPath, name string) []string {
+	if err := git.FetchPrune(repoPath, "origin"); err != nil {
+		slog.Warn("could not fetch archived repo", "repo", name, "error", err)
+		return []string{"could not fetch origin to confirm all commits are pushed"}
+	}
+	reasons, err := git.UnpushedWork(repoPath)
+	if err != nil {
+		slog.Warn("could not check for unpushed work", "repo", name, "error", err)
+		return []string{"could not check for unpushed work"}
+	}
+	return reasons
 }

@@ -506,8 +506,8 @@ type prCheckResult struct {
 
 // filterByPRStatus uses the GitHub API to exclude branches with open PRs
 // from the stale list. Branches whose PRs were merged are kept as cleanup
-// candidates. API failures are logged but do not prevent the branch from
-// appearing in results (fail-open).
+// candidates. When the API call fails the branch stays listed but is
+// marked PRUnchecked, which keeps it out of the safe tier.
 func filterByPRStatus(stale []branches.StaleBranch, gh *ghclient.Client, workers int) []branches.StaleBranch {
 	slog.Debug("checking PR status for stale branches", "count", len(stale))
 
@@ -530,8 +530,9 @@ func filterByPRStatus(stale []branches.StaleBranch, gh *ghclient.Client, workers
 
 		info, err := gh.BranchPRInfo(owner, repo, s.Branch)
 		if err != nil {
-			slog.Debug("could not check PR status, keeping branch in results",
+			slog.Debug("could not check PR status, keeping branch for review",
 				"repo", s.RepoName, "branch", s.Branch, "error", err)
+			s.PRUnchecked = true
 			return prCheckResult{branch: s}
 		}
 
@@ -576,6 +577,7 @@ func printStaleAnalysisSummary(stale []branches.StaleBranch, staleDays int) {
 	// Count how many branches have remotes and are own branches.
 	hasRemote := 0
 	ownBranch := 0
+	unchecked := 0
 	for _, s := range stale {
 		if s.HasRemote {
 			hasRemote++
@@ -583,13 +585,20 @@ func printStaleAnalysisSummary(stale []branches.StaleBranch, staleDays int) {
 		if s.IsOwnBranch {
 			ownBranch++
 		}
+		if s.PRUnchecked {
+			unchecked++
+		}
 	}
 
 	fmt.Println()
 	fmt.Println(bold.Sprint("Safety checks completed:"))
 	fmt.Printf("  %s Verified commit authorship (%d branches are yours)\n", green.Sprint("✓"), ownBranch)
 	fmt.Printf("  %s Confirmed remote backup status (%d have remote backups)\n", green.Sprint("✓"), hasRemote)
-	fmt.Printf("  %s Excluded branches with open pull requests\n", green.Sprint("✓"))
+	if unchecked > 0 {
+		fmt.Printf("  %s Could not check pull requests for %d branches (left for review)\n", yellow.Sprint("!"), unchecked)
+	} else {
+		fmt.Printf("  %s Excluded branches with open pull requests\n", green.Sprint("✓"))
+	}
 	fmt.Printf("  %s Applied %d-day staleness threshold\n", green.Sprint("✓"), staleDays)
 	fmt.Println()
 }
@@ -729,13 +738,13 @@ func promptAndExecuteStaleActions(stale []branches.StaleBranch, ml *metrics.Logg
 // multi-select UI. Automation branches are always in their own tier
 // regardless of other properties. Own branches with remotes are "safe"
 // because the work exists elsewhere. Everything else (local-only,
-// other-author) needs manual review.
+// other-author, PR state unknown) needs manual review.
 func categorizeStaleBranches(stale []branches.StaleBranch) (safe, automation, review []branches.StaleBranch) {
 	for _, s := range stale {
 		switch {
 		case s.IsAutomation:
 			automation = append(automation, s)
-		case s.HasRemote && s.IsOwnBranch:
+		case s.HasRemote && s.IsOwnBranch && !s.PRUnchecked:
 			safe = append(safe, s)
 		default:
 			review = append(review, s)
@@ -792,6 +801,9 @@ func staleBranchLabel(s branches.StaleBranch) string {
 	}
 	label += fmt.Sprintf(" +%d/-%d", s.CommitsAhead, s.CommitsBehind)
 
+	if s.PRUnchecked {
+		label += " [PR status unknown]"
+	}
 	if s.PRNumber > 0 {
 		if !s.PRMergedAt.IsZero() {
 			label += fmt.Sprintf(" [merged PR #%d on %s]", s.PRNumber, s.PRMergedAt.Format("Jan 2, 2006"))
@@ -839,7 +851,7 @@ func isRemoteRefNotFound(err error) bool {
 // deleted. Automation branches and branches with other contributors should
 // never have their remotes deleted by this tool.
 func safeToDeleteRemote(s branches.StaleBranch) bool {
-	return !s.IsAutomation && s.IsOwnBranch
+	return !s.IsAutomation && s.IsOwnBranch && !s.PRUnchecked
 }
 
 // executeStaleDeletes deletes the selected stale branches locally, and

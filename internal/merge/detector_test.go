@@ -16,6 +16,10 @@ type mockGitChecker struct {
 	mergedErr      error
 	remoteURL      string
 	remoteURLErr   error
+	// notInPRHead lists branches whose tip the PR head does not contain;
+	// every other branch is contained, as when the tip equals the PR head.
+	notInPRHead map[string]bool
+	ancestorErr error
 
 	isMergedCalls  int
 	mergedBrCalls  int
@@ -35,6 +39,13 @@ func (m *mockGitChecker) MergedBranches(_, _ string) ([]string, error) {
 func (m *mockGitChecker) RemoteURL(_, _ string) (string, error) {
 	m.remoteURLCalls++
 	return m.remoteURL, m.remoteURLErr
+}
+
+func (m *mockGitChecker) IsAncestor(_, branch, _ string) (bool, error) {
+	if m.ancestorErr != nil {
+		return false, m.ancestorErr
+	}
+	return !m.notInPRHead[branch], nil
 }
 
 type mockPRChecker struct {
@@ -85,7 +96,7 @@ func TestIsMerged_GitNotMerged_APIMerged(t *testing.T) {
 		isMerged:  false,
 		remoteURL: "git@github.com:owner/repo.git",
 	}
-	prMock := &mockPRChecker{info: &github.PRInfo{State: github.PRStateMerged}}
+	prMock := &mockPRChecker{info: &github.PRInfo{State: github.PRStateMerged, HeadSHA: "head"}}
 	d := merge.NewDetector(gitMock, prMock)
 
 	merged, err := d.IsMerged("/repo", "feature", "main")
@@ -172,7 +183,7 @@ func TestMergedBranches_UnionOfGitAndAPI(t *testing.T) {
 		mergedBranches: []string{"branch-a"},
 		remoteURL:      "https://github.com/owner/repo.git",
 	}
-	prMock := &mockPRChecker{info: &github.PRInfo{State: github.PRStateMerged}}
+	prMock := &mockPRChecker{info: &github.PRInfo{State: github.PRStateMerged, HeadSHA: "head"}}
 	d := merge.NewDetector(gitMock, prMock)
 
 	all := []string{"branch-a", "branch-b", "branch-c"}
@@ -222,7 +233,7 @@ func TestMergedBranches_PassesCorrectBranchNames(t *testing.T) {
 	}
 	prMock := &branchAwarePRMock{
 		states: map[string]github.PRInfo{
-			"squash-merged": {State: github.PRStateMerged},
+			"squash-merged": {State: github.PRStateMerged, HeadSHA: "head"},
 			"still-open":    {State: github.PRStateOpen},
 		},
 	}
@@ -281,6 +292,7 @@ func TestMergedBranches_ThreadsPRInfo(t *testing.T) {
 		states: map[string]github.PRInfo{
 			"squash-merged": {
 				State:          github.PRStateMerged,
+				HeadSHA:        "head",
 				Number:         42,
 				MergedAt:       time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC),
 				MergeCommitSHA: "abc123deadbeef",
@@ -332,5 +344,41 @@ func TestMergedBranches_NilPRChecker(t *testing.T) {
 	}
 	if result[0].Method != merge.DetectedByGit {
 		t.Error("expected DetectedByGit in git-only mode")
+	}
+}
+
+func TestGitHubMergeRequiresPRHeadToContainBranch(t *testing.T) {
+	tests := []struct {
+		name    string
+		headSHA string
+		git     mockGitChecker
+	}{
+		{name: "local commits outside PR head", headSHA: "head", git: mockGitChecker{notInPRHead: map[string]bool{"feature": true}}},
+		{name: "comparison fails", headSHA: "head", git: mockGitChecker{ancestorErr: fmt.Errorf("bad object")}},
+		{name: "PR has no head SHA", headSHA: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gitMock := tt.git
+			gitMock.remoteURL = "git@github.com:owner/repo.git"
+			prMock := &mockPRChecker{info: &github.PRInfo{State: github.PRStateMerged, HeadSHA: tt.headSHA, Number: 7}}
+			d := merge.NewDetector(&gitMock, prMock)
+
+			merged, err := d.IsMerged("/repo", "feature", "main")
+			if err != nil {
+				t.Fatalf("IsMerged: unexpected error: %v", err)
+			}
+			if merged {
+				t.Error("IsMerged = true, want false")
+			}
+
+			result, err := d.MergedBranches("/repo", "main", []string{"feature"})
+			if err != nil {
+				t.Fatalf("MergedBranches: unexpected error: %v", err)
+			}
+			if len(result) != 0 {
+				t.Errorf("MergedBranches = %v, want none", result)
+			}
+		})
 	}
 }

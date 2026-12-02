@@ -116,6 +116,76 @@ func IsMerged(repoPath, branch, base string) (bool, error) {
 	return slices.Contains(merged, branch), nil
 }
 
+// FetchPrune fetches from remote and deletes remote-tracking branches that
+// no longer exist there, so they reflect what the remote actually holds.
+func FetchPrune(repoPath, remote string) error {
+	_, err := run(repoPath, "fetch", "--prune", remote)
+	return err
+}
+
+// UnpushedWork describes what deleting the repository would lose: commits
+// on local branches or HEAD that no remote-tracking branch contains, stash
+// entries, and linked worktrees. It returns nil when there is none.
+// Remote-tracking branches can be stale, so callers should FetchPrune first.
+func UnpushedWork(repoPath string) ([]string, error) {
+	var reasons []string
+
+	out, err := run(repoPath, "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes")
+	if err != nil {
+		return nil, err
+	}
+	commits, err := strconv.Atoi(out)
+	if err != nil {
+		return nil, fmt.Errorf("parsing unpushed commit count %q: %w", out, err)
+	}
+	if commits > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d %s not pushed to any remote", commits, plural(commits, "commit", "commits")))
+	}
+
+	out, err = run(repoPath, "stash", "list")
+	if err != nil {
+		return nil, err
+	}
+	if stashes := len(splitNonEmpty(out)); stashes > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d %s", stashes, plural(stashes, "stash entry", "stash entries")))
+	}
+
+	worktrees, err := linkedWorktrees(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	if worktrees > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d linked %s", worktrees, plural(worktrees, "worktree", "worktrees")))
+	}
+	return reasons, nil
+}
+
+// linkedWorktrees counts the repository's linked worktrees whose directory
+// still exists. Worktrees git marks prunable have nothing left to lose.
+func linkedWorktrees(repoPath string) (int, error) {
+	out, err := run(repoPath, "worktree", "list", "--porcelain")
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	// Porcelain output is one blank-line-separated block per worktree,
+	// main worktree first.
+	for i, block := range strings.Split(out, "\n\n") {
+		if i == 0 || strings.Contains(block, "\nprunable") {
+			continue
+		}
+		count++
+	}
+	return count, nil
+}
+
+func plural(n int, singular, pluralForm string) string {
+	if n == 1 {
+		return singular
+	}
+	return pluralForm
+}
+
 // RemoteURL returns the fetch URL of the given remote (usually "origin").
 func RemoteURL(repoPath, remote string) (string, error) {
 	return run(repoPath, "remote", "get-url", remote)
@@ -143,14 +213,30 @@ func DeleteRemoteBranch(repoPath, remote, branch string) error {
 	return err
 }
 
+// IsAncestor reports whether ancestor is reachable from descendant. A
+// commit counts as its own ancestor. It returns an error when git cannot
+// decide, for example because one of the commits is not present locally.
+func IsAncestor(repoPath, ancestor, descendant string) (bool, error) {
+	_, err := run(repoPath, "merge-base", "--is-ancestor", ancestor, descendant)
+	if err == nil {
+		return true, nil
+	}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
 // RevParse returns the full SHA of the given ref.
 func RevParse(repoPath, ref string) (string, error) {
 	return run(repoPath, "rev-parse", "--verify", ref)
 }
 
-// CommitDate returns the author date of the latest commit on the given branch.
+// CommitDate returns the committer date of the latest commit on the given
+// branch. Rebase, amend and cherry-pick keep the author date but set the
+// committer date to now, so it reflects when the branch was last worked on.
 func CommitDate(repoPath, branch string) (time.Time, error) {
-	out, err := run(repoPath, "log", "-1", "--format=%aI", branch)
+	out, err := run(repoPath, "log", "-1", "--format=%cI", branch)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -206,6 +292,45 @@ func StashPush(repoPath, message string) (bool, error) {
 
 	afterRef, _ := run(repoPath, "rev-parse", "--quiet", "--verify", "refs/stash")
 	return afterRef != beforeRef, nil
+}
+
+// StashCreate records the working tree and index changes as a stash commit
+// without changing the working tree, the index, or the stash list. It
+// returns "" when there is nothing to stash. Untracked files are not included.
+func StashCreate(repoPath string) (string, error) {
+	return run(repoPath, "stash", "create")
+}
+
+// WouldConflict reports whether merging theirs into ours would conflict.
+// It works on commits only and never touches the working tree or index.
+// Requires git 2.38 or later for merge-tree --write-tree.
+func WouldConflict(repoPath, ours, theirs string) (bool, error) {
+	// run discards stdout on failure, and this exit status needs it.
+	// #nosec G204 - refs are controlled by internal callers
+	cmd := exec.Command("git", "merge-tree", "--write-tree", ours, theirs)
+	cmd.Dir = repoPath
+	out, err := cmd.Output()
+	if err == nil {
+		return false, nil
+	}
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return false, fmt.Errorf("git merge-tree --write-tree %s %s: %w", ours, theirs, err)
+	}
+	// Exit status 1 covers both conflicts and invalid input. On conflicts
+	// git still prints the resulting tree; on invalid input it prints nothing.
+	if exitErr.ExitCode() == 1 && strings.TrimSpace(string(out)) != "" {
+		return true, nil
+	}
+	return false, fmt.Errorf("git merge-tree --write-tree %s %s: %w\n%s", ours, theirs, err, exitErr.Stderr)
+}
+
+// ResetMerge resets the index and the files a failed merge or stash apply
+// touched back to HEAD, keeping unrelated working tree changes. It clears
+// unmerged entries left by a conflicted stash pop.
+func ResetMerge(repoPath string) error {
+	_, err := run(repoPath, "reset", "--merge")
+	return err
 }
 
 // StashPop applies and removes the most recent stash entry.
@@ -310,11 +435,12 @@ func ConfigValue(repoPath, key string) (string, error) {
 	return run(repoPath, "config", key)
 }
 
-// CommitAuthors returns the set of unique author emails for all commits on
-// branch that are not reachable from base. This identifies who contributed
-// to the branch since it diverged.
-func CommitAuthors(repoPath, branch, base string) ([]string, error) {
-	out, err := run(repoPath, "log", "--format=%ae", base+".."+branch)
+// CommitAuthors returns the unique author emails of the commits reachable
+// from any of tips but not from base: everyone who contributed to those
+// refs since they diverged from base.
+func CommitAuthors(repoPath, base string, tips ...string) ([]string, error) {
+	args := append([]string{"log", "--format=%ae"}, tips...)
+	out, err := run(repoPath, append(args, "--not", base)...)
 	if err != nil {
 		return nil, err
 	}

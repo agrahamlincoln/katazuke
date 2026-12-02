@@ -2,6 +2,7 @@ package sync
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,6 +34,11 @@ type mockGitOps struct {
 	stashPushCreated bool
 	stashPushErr     error
 	stashPopErr      error
+	stashCreateOut   string
+	stashCreateErr   error
+	wouldConflict    bool
+	wouldConflictErr error
+	resetMergeErr    error
 	rebaseAbortErr   error
 	mergeAbortErr    error
 	revListCount     int
@@ -46,6 +52,8 @@ type mockGitOps struct {
 	checkoutCalls     []string
 	stashPushCalls    []string
 	stashPopCalls     int
+	wouldConflictArgs []string
+	resetMergeCalls   int
 	rebaseAbortCalls  int
 	mergeAbortCalls   int
 }
@@ -121,6 +129,26 @@ func (m *mockGitOps) StashPush(_, message string) (bool, error) {
 	return m.stashPushCreated, m.stashPushErr
 }
 
+func (m *mockGitOps) StashCreate(_ string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stashCreateOut, m.stashCreateErr
+}
+
+func (m *mockGitOps) WouldConflict(_, ours, theirs string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.wouldConflictArgs = append(m.wouldConflictArgs, ours+" "+theirs)
+	return m.wouldConflict, m.wouldConflictErr
+}
+
+func (m *mockGitOps) ResetMerge(_ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.resetMergeCalls++
+	return m.resetMergeErr
+}
+
 func (m *mockGitOps) StashPop(_ string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -157,6 +185,7 @@ func defaultMock() *mockGitOps {
 		defaultBranch:    "main",
 		mergeBase:        "abc123",
 		stashPushCreated: true,
+		stashCreateOut:   "stash123",
 		revListCount:     1,
 	}
 }
@@ -300,6 +329,13 @@ func TestAll_DirtyStashPopFails(t *testing.T) {
 	if r.Status != Failed {
 		t.Errorf("expected Failed, got %s: %s", r.Status, r.Message)
 	}
+	// A conflicted pop must not leave the repo with unmerged files.
+	if mock.resetMergeCalls != 1 {
+		t.Errorf("expected reset --merge after failed pop, got %d calls", mock.resetMergeCalls)
+	}
+	if !strings.Contains(r.Message, "git stash pop") {
+		t.Errorf("message should tell the user how to get their changes back: %q", r.Message)
+	}
 }
 
 func TestAll_PullFails(t *testing.T) {
@@ -391,9 +427,13 @@ func TestAll_DirtyPullFailsAfterStash_RebaseAbort(t *testing.T) {
 	if len(mock.stashPushCalls) != 1 {
 		t.Error("expected stash push to be called")
 	}
-	// Stash pop should NOT be called when pull fails.
-	if mock.stashPopCalls != 0 {
-		t.Error("should not pop stash when pull fails")
+	// The aborted pull leaves HEAD where it was, so popping restores the
+	// working tree instead of leaving the user's edits in the stash.
+	if mock.stashPopCalls != 1 {
+		t.Errorf("expected stash pop to restore local changes, got %d pops", mock.stashPopCalls)
+	}
+	if !strings.Contains(r.Message, "local changes restored") {
+		t.Errorf("message should say local changes were restored: %q", r.Message)
 	}
 	// Rebase --abort should be called to undo partial pull.
 	if mock.rebaseAbortCalls != 1 {
@@ -976,5 +1016,73 @@ func TestAll_DryRun_UpToDate(t *testing.T) {
 	r := results[0]
 	if r.Status != UpToDate {
 		t.Errorf("expected UpToDate even in dry run, got %s: %s", r.Status, r.Message)
+	}
+}
+
+func TestAll_DirtyLocalChangesConflictWithUpstream(t *testing.T) {
+	mock := defaultMock()
+	mock.isClean = false
+	mock.wouldConflict = true
+	opts := Options{Strategy: "rebase", AutoStash: true}
+
+	r := All([]string{"/repos/project"}, opts, mock, 1, nil)[0]
+
+	if r.Status != Skipped {
+		t.Errorf("expected Skipped, got %s: %s", r.Status, r.Message)
+	}
+	if !strings.Contains(r.Message, "conflict") {
+		t.Errorf("message should mention the conflict: %q", r.Message)
+	}
+	if len(mock.stashPushCalls) != 0 || len(mock.pullCalls) != 0 {
+		t.Errorf("must leave the repo untouched: %d stash pushes, %d pulls", len(mock.stashPushCalls), len(mock.pullCalls))
+	}
+	if want := []string{"origin/main stash123"}; !slices.Equal(mock.wouldConflictArgs, want) {
+		t.Errorf("WouldConflict args = %v, want %v", mock.wouldConflictArgs, want)
+	}
+}
+
+func TestAll_DirtyConflictCheckFails(t *testing.T) {
+	mock := defaultMock()
+	mock.isClean = false
+	mock.wouldConflictErr = fmt.Errorf("merge-tree unsupported")
+	opts := Options{Strategy: "rebase", AutoStash: true}
+
+	r := All([]string{"/repos/project"}, opts, mock, 1, nil)[0]
+
+	if r.Status == Synced {
+		t.Errorf("must not sync when the conflict check fails: %s", r.Message)
+	}
+	if len(mock.stashPushCalls) != 0 || len(mock.pullCalls) != 0 {
+		t.Errorf("must leave the repo untouched: %d stash pushes, %d pulls", len(mock.stashPushCalls), len(mock.pullCalls))
+	}
+}
+
+func TestAll_DirtyConflictCheckedInDryRun(t *testing.T) {
+	mock := defaultMock()
+	mock.isClean = false
+	mock.wouldConflict = true
+	opts := Options{Strategy: "rebase", AutoStash: true, DryRun: true}
+
+	r := All([]string{"/repos/project"}, opts, mock, 1, nil)[0]
+
+	if r.Status != Skipped || !strings.Contains(r.Message, "conflict") {
+		t.Errorf("dry run should report the conflict, got %s: %s", r.Status, r.Message)
+	}
+}
+
+func TestAll_DirtyNothingToStashSkipsConflictCheck(t *testing.T) {
+	mock := defaultMock()
+	mock.isClean = false
+	mock.stashCreateOut = ""
+	mock.stashPushCreated = false
+	opts := Options{Strategy: "rebase", AutoStash: true}
+
+	r := All([]string{"/repos/project"}, opts, mock, 1, nil)[0]
+
+	if r.Status != Synced {
+		t.Errorf("expected Synced, got %s: %s", r.Status, r.Message)
+	}
+	if len(mock.wouldConflictArgs) != 0 {
+		t.Errorf("no stash commit, so no conflict check expected; got %v", mock.wouldConflictArgs)
 	}
 }
