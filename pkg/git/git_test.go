@@ -1,6 +1,7 @@
 package git_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1006,5 +1007,103 @@ func TestRemoteBranchExists(t *testing.T) {
 	}
 	if _, err := git.RemoteBranchExists(repo.Path, "broken", "main"); err == nil {
 		t.Error("unreachable remote: want an error, not a missing branch")
+	}
+}
+
+// Failed commands are shown to the user one per line among hundreds of
+// repo results, so the error must be a single line carrying git's reason.
+func TestErrorIsOneLineWithGitsReason(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+
+	t.Run("fatal among advice", func(t *testing.T) {
+		repo := helpers.NewTestRepo(t, "bad-remote")
+		repo.AddRemote("origin", filepath.Join(t.TempDir(), "missing"))
+		err := git.Fetch(repo.Path, "origin")
+		want := "does not appear to be a git repository"
+		if err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %q, want one line containing %q", err, want)
+		}
+		if _, ok := errors.AsType[*git.Error](err); !ok {
+			t.Errorf("want a *git.Error carrying the full stderr, got %T", err)
+		}
+	})
+
+	t.Run("no fatal prefix", func(t *testing.T) {
+		repo := helpers.NewTestRepo(t, "no-upstream")
+		bare := filepath.Join(t.TempDir(), "origin.git")
+		if out, err := gitCmd(repo.Path, "init", "--bare", "-b", "main", bare).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		repo.AddRemote("origin", bare)
+		repo.Push("origin", "main")
+		err := git.Pull(repo.Path, "ff-only")
+		want := "There is no tracking information for the current branch."
+		if err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %q, want one line containing %q", err, want)
+		}
+	})
+}
+
+func TestErrorListsFilesGitNames(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	repo := helpers.NewTestRepo(t, "overwrite")
+	repo.CreateBranch("other")
+	for _, f := range []string{"a.txt", "b.txt", "c.txt", "d.txt"} {
+		repo.WriteFile(f, "tracked")
+		repo.AddFile(f)
+	}
+	repo.Commit("add files")
+	repo.Checkout("main")
+	for _, f := range []string{"a.txt", "b.txt", "c.txt", "d.txt"} {
+		repo.WriteFile(f, "untracked")
+	}
+
+	err := git.Checkout(repo.Path, "other")
+	want := "would be overwritten by checkout: a.txt, b.txt, c.txt and 1 more"
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("got %q, want suffix %q", err, want)
+	}
+}
+
+func TestGitReason(t *testing.T) {
+	tests := []struct {
+		name, stderr, want string
+	}{
+		{
+			name: "first fatal wins over follow-up advice",
+			stderr: "fatal: '/x' does not appear to be a git repository\n" +
+				"fatal: Could not read from remote repository.\n\n" +
+				"Please make sure you have the correct access rights\nand the repository exists.\n",
+			want: "'/x' does not appear to be a git repository",
+		},
+		{
+			name: "fetch progress and refs skipped when there is no prefix",
+			stderr: "From ../div\n   30ba47c..bb7c893  main       -> origin/main\n" +
+				"There is no tracking information for the current branch.\n" +
+				"Please specify which branch you want to merge with.\n",
+			want: "There is no tracking information for the current branch.",
+		},
+		{
+			name: "hints before the fatal line",
+			stderr: "hint: You have divergent branches and need to specify how to reconcile them.\n" +
+				"hint:   git config pull.rebase false  # merge\n" +
+				"fatal: Need to specify how to reconcile divergent branches.\n",
+			want: "Need to specify how to reconcile divergent branches.",
+		},
+		{
+			name: "rejected push",
+			stderr: "To ../o.git\n ! [rejected]        main -> main (fetch first)\n" +
+				"error: failed to push some refs to '../o.git'\nhint: Updates were rejected\n",
+			want: "failed to push some refs to '../o.git'",
+		},
+		{name: "nothing printed", stderr: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := git.GitReason(tt.stderr); got != tt.want {
+				t.Errorf("GitReason = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

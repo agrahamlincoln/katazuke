@@ -109,14 +109,17 @@ func (c *ReposCmd) runAll(globals *CLI) error {
 	fmt.Println()
 
 	// Find merged branch repos.
-	ghClient := github.NewClient(cfg.GithubToken)
+	ghClient := newGitHubClient(cfg.GithubToken)
 	detector := merge.NewDetector(merge.RealGitChecker{}, ghClient)
 	fmt.Printf("Checking for repos on merged branches...\n")
 	mergedRepos := repos.FindOnMergedBranch(repoPaths, detector, workers, progressPrinter())
 
-	// Find archived repos.
-	fmt.Printf("Checking archive status...\n")
-	archived := repos.FindArchived(repoPaths, ghClient, workers, progressPrinter())
+	// Find archived repos. Archive status only comes from GitHub.
+	var archived []repos.ArchivedRepo
+	if ghClient.Authenticated() {
+		fmt.Printf("Checking archive status...\n")
+		archived = repos.FindArchived(repoPaths, ghClient, workers, progressPrinter())
+	}
 
 	_ = ml.LogPerf(len(repoPaths), int(time.Since(scanStart).Milliseconds()))
 
@@ -178,7 +181,7 @@ func (c *ReposCmd) runMerged(globals *CLI) error {
 	slog.Debug("using worker pool", "workers", workers)
 	fmt.Printf("Checking %d repositories for merged branches...\n", len(repoPaths))
 
-	ghClient := github.NewClient(cfg.GithubToken)
+	ghClient := newGitHubClient(cfg.GithubToken)
 	detector := merge.NewDetector(merge.RealGitChecker{}, ghClient)
 
 	scanStart := time.Now()
@@ -226,6 +229,9 @@ func (c *ReposCmd) runArchived(globals *CLI) error {
 
 	scanStart := time.Now()
 	ghClient := github.NewClient(cfg.GithubToken)
+	if !ghClient.Authenticated() {
+		return fmt.Errorf("checking archive status needs GitHub access: %s", noGitHubAccess)
+	}
 
 	fmt.Printf("Checking archive status of %d repositories...\n", len(repoPaths))
 

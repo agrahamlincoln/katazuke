@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/agrahamlincoln/katazuke/internal/config"
-	ghclient "github.com/agrahamlincoln/katazuke/internal/github"
 	"github.com/agrahamlincoln/katazuke/internal/merge"
 	"github.com/agrahamlincoln/katazuke/internal/metrics"
 	"github.com/agrahamlincoln/katazuke/internal/sync"
@@ -65,7 +64,7 @@ func (c *SyncCmd) Run(globals *CLI) error {
 	slog.Debug("using worker pool", "workers", workers)
 	printRepoCount("Syncing", len(repoPaths), isLocal, "...\n")
 
-	gh := ghclient.NewClient(cfg.GithubToken)
+	gh := newGitHubClient(cfg.GithubToken)
 	detector := merge.NewDetector(merge.RealGitChecker{}, gh)
 	gitOps := sync.NewRealGitOps(detector)
 

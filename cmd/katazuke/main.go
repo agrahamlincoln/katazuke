@@ -113,7 +113,7 @@ func (c *BranchesCmd) runMerged(globals *CLI) error {
 	slog.Debug("using worker pool", "workers", workers)
 	printRepoCount("Scanning", len(repos), isLocal, " for merged branches...")
 
-	gh := ghclient.NewClient(cfg.GithubToken)
+	gh := newGitHubClient(cfg.GithubToken)
 	detector := merge.NewDetector(merge.RealGitChecker{}, gh)
 	merged, err := branches.FindMerged(repos, detector, workers, progressPrinter())
 	if err != nil {
@@ -470,7 +470,7 @@ func (c *BranchesCmd) runStale(globals *CLI) error {
 	slog.Debug("using worker pool", "workers", workers)
 	printRepoCount("Scanning", len(repos), isLocal, " for stale branches...")
 
-	gh := ghclient.NewClient(cfg.GithubToken)
+	gh := newGitHubClient(cfg.GithubToken)
 	detector := merge.NewDetector(merge.RealGitChecker{}, gh)
 
 	threshold := time.Duration(staleDays) * 24 * time.Hour
@@ -965,6 +965,20 @@ func resolveRepos(globals *CLI, cfg config.Config) (repos []string, isLocal bool
 // VersionCmd shows version information.
 type VersionCmd struct{}
 
+// noGitHubAccess tells the user what to do when no credentials are found.
+const noGitHubAccess = "run gh auth login or set KATAZUKE_GITHUB_TOKEN"
+
+// newGitHubClient builds the GitHub client. Without credentials it prints
+// one note saying what is lost: merges done on GitHub, such as squash
+// merges, are not detected.
+func newGitHubClient(token string) *ghclient.Client {
+	gh := ghclient.NewClient(token)
+	if !gh.Authenticated() {
+		fmt.Println(dim.Sprintf("GitHub not authenticated, so squash-merged branches are not detected (%s).", noGitHubAccess))
+	}
+	return gh
+}
+
 // Run executes the version command.
 func (c *VersionCmd) Run() error {
 	fmt.Printf("katazuke %s (commit: %s, built: %s)\n", version, commit, date)
@@ -983,6 +997,12 @@ and out-of-date checkouts.`),
 		kong.UsageOnError(),
 	)
 	err := ctx.Run(&cli)
+	if errors.Is(err, huh.ErrUserAborted) {
+		// Ctrl-C at a prompt is a choice, not a failure. Exit with the
+		// shell's status for an interrupt.
+		fmt.Fprintln(os.Stderr, "Aborted.")
+		os.Exit(130)
+	}
 	ctx.FatalIfErrorf(err)
 	// Explicitly exit with 0 on success so tests can verify exit behavior.
 	os.Exit(0)

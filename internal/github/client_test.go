@@ -98,3 +98,22 @@ func TestParseGitHubRemote(t *testing.T) {
 		})
 	}
 }
+
+func TestNewClientAuthentication(t *testing.T) {
+	// Hide any real gh login and token from the environment.
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_ENTERPRISE_TOKEN", "")
+	t.Setenv("GITHUB_ENTERPRISE_TOKEN", "")
+
+	if NewClient("").Authenticated() {
+		t.Error("no gh login and no token: want unauthenticated")
+	}
+	if !NewClient("test-token").Authenticated() {
+		t.Error("explicit token: want authenticated")
+	}
+	if _, err := NewClient("").IsArchived("owner", "repo"); err == nil {
+		t.Error("unauthenticated client must report an error, not an answer")
+	}
+}

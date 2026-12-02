@@ -155,3 +155,18 @@ func TestRun_NilCallback(t *testing.T) {
 		t.Fatalf("expected 3 results, got %d", len(results))
 	}
 }
+
+// Callers print and act on results in order, so the returned slice must
+// follow the input even when later items finish first.
+func TestRun_ResultsInInputOrder(t *testing.T) {
+	items := []int{0, 1, 2, 3, 4, 5, 6, 7}
+	results := Run(items, 4, func(n int) int {
+		time.Sleep(time.Duration(len(items)-n) * 5 * time.Millisecond)
+		return n
+	}, nil)
+	for i, r := range results {
+		if r != i {
+			t.Fatalf("results = %v, want input order", results)
+		}
+	}
+}

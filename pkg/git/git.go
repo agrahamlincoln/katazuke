@@ -5,6 +5,7 @@ package git
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,14 +26,94 @@ func command(dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// run wraps git command execution with consistent error formatting and output trimming.
+// Error is a failed git command. Its message is a single line, the command
+// and git's reason, because it is shown among many per-repo results. Stderr
+// keeps everything git printed.
+type Error struct {
+	Args   []string
+	Err    error
+	Stderr string
+}
+
+func (e *Error) Error() string {
+	cmd := "git " + strings.Join(e.Args, " ")
+	if reason := gitReason(e.Stderr); reason != "" {
+		return cmd + ": " + reason
+	}
+	return cmd + ": " + e.Err.Error()
+}
+
+func (e *Error) Unwrap() error { return e.Err }
+
+// gitReason picks the line of git's stderr that says why it failed: the
+// first fatal: or error: line, else the first line that is not progress,
+// remote chatter, or advice. When that line introduces a list, such as the
+// files a merge would overwrite, the first few items are appended.
+func gitReason(stderr string) string {
+	lines := strings.Split(stderr, "\n")
+	pick := -1
+	reason := ""
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if r, ok := cutErrorPrefix(line); ok {
+			pick, reason = i, r
+			break
+		}
+		if pick < 0 && line != "" && !isGitChatter(line) {
+			pick, reason = i, line
+		}
+	}
+	if pick < 0 || !strings.HasSuffix(reason, ":") {
+		return reason
+	}
+	var items []string
+	for _, raw := range lines[pick+1:] {
+		if !strings.HasPrefix(raw, "\t") {
+			break
+		}
+		items = append(items, strings.TrimSpace(raw))
+	}
+	return reason + " " + summarizeList(items, 3)
+}
+
+func cutErrorPrefix(line string) (string, bool) {
+	for _, prefix := range []string{"fatal: ", "error: "} {
+		if reason, ok := strings.CutPrefix(line, prefix); ok {
+			return reason, true
+		}
+	}
+	return "", false
+}
+
+// summarizeList joins up to limit items and counts the rest.
+func summarizeList(items []string, limit int) string {
+	if len(items) <= limit {
+		return strings.Join(items, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(items[:limit], ", "), len(items)-limit)
+}
+
+func isGitChatter(line string) bool {
+	for _, prefix := range []string{"From ", "To ", "remote:", "hint:", "* ", "+ ", "- ", "= ", "!", "->"} {
+		if strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	// Ref update lines such as "30ba47c..bb7c893  main -> origin/main".
+	return strings.Contains(line, " -> ")
+}
+
+// run executes git in repoPath and returns its trimmed stdout. A failure
+// is returned as an *Error.
 func run(repoPath string, args ...string) (string, error) {
 	out, err := command(repoPath, args...).Output()
 	if err != nil {
+		gitErr := &Error{Args: args, Err: err}
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			return "", fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, exitErr.Stderr)
+			gitErr.Stderr = string(exitErr.Stderr)
 		}
-		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		slog.Debug("git command failed", "args", args, "error", err, "stderr", gitErr.Stderr)
+		return "", gitErr
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -339,7 +420,7 @@ func WouldConflict(repoPath, ours, theirs string) (bool, error) {
 	if exitErr.ExitCode() == 1 && strings.TrimSpace(string(out)) != "" {
 		return true, nil
 	}
-	return false, fmt.Errorf("git merge-tree --write-tree %s %s: %w\n%s", ours, theirs, err, exitErr.Stderr)
+	return false, &Error{Args: []string{"merge-tree", "--write-tree", ours, theirs}, Err: err, Stderr: string(exitErr.Stderr)}
 }
 
 // ResetMerge resets the index and the files a failed merge or stash apply

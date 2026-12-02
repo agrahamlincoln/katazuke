@@ -6,7 +6,7 @@ import "sync"
 // Run executes fn for each item using the given number of workers.
 // The onResult callback is called sequentially from a single goroutine
 // as results complete, making it safe to write to stdout without
-// additional synchronization. Results are returned in completion order.
+// additional synchronization. Results are returned in input order.
 func Run[T any, R any](items []T, workers int, fn func(T) R, onResult func(completed, total int, result R)) []R {
 	total := len(items)
 	if total == 0 {
@@ -34,21 +34,25 @@ func Run[T any, R any](items []T, workers int, fn func(T) R, onResult func(compl
 		return results
 	}
 
-	jobs := make(chan T, total)
-	resultsCh := make(chan R, total)
+	type indexed struct {
+		i int
+		r R
+	}
+	jobs := make(chan int, total)
+	resultsCh := make(chan indexed, total)
 
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
-			for item := range jobs {
-				resultsCh <- fn(item)
+			for i := range jobs {
+				resultsCh <- indexed{i, fn(items[i])}
 			}
 		})
 	}
 
 	// Send all jobs.
-	for _, item := range items {
-		jobs <- item
+	for i := range items {
+		jobs <- i
 	}
 	close(jobs)
 
@@ -58,12 +62,15 @@ func Run[T any, R any](items []T, workers int, fn func(T) R, onResult func(compl
 		close(resultsCh)
 	}()
 
-	// Collect results sequentially, calling onResult for each.
-	results := make([]R, 0, total)
-	for r := range resultsCh {
-		results = append(results, r)
+	// Collect results sequentially, calling onResult for each as it
+	// completes and storing it at its input position.
+	results := make([]R, total)
+	completed := 0
+	for res := range resultsCh {
+		results[res.i] = res.r
+		completed++
 		if onResult != nil {
-			onResult(len(results), total, r)
+			onResult(completed, total, res.r)
 		}
 	}
 

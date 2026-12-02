@@ -23,9 +23,9 @@ type Client struct {
 // any REST client.
 var errNoClient = errors.New("no GitHub API client available")
 
-// NewClient creates a GitHub client. It attempts to use authentication from
-// the gh CLI config, falling back to the provided token, falling back to
-// unauthenticated access.
+// NewClient creates a GitHub client. It uses the gh CLI's authentication,
+// falling back to the provided token. With neither, the client is not
+// Authenticated and every API call returns an error.
 func NewClient(token string) *Client {
 	c := &Client{}
 
@@ -51,15 +51,15 @@ func NewClient(token string) *Client {
 		slog.Debug("token auth failed", "error", err)
 	}
 
-	// Unauthenticated -- will hit rate limits quickly.
-	slog.Debug("using unauthenticated access (rate limits apply)")
-	rest, err = api.NewRESTClient(api.ClientOptions{})
-	if err != nil {
-		slog.Warn("could not create REST client", "error", err)
-		return c
-	}
-	c.rest = rest
+	// go-gh refuses to build a client without a token, so there is no
+	// unauthenticated fallback. API methods return errNoClient.
+	slog.Debug("no GitHub credentials, API checks disabled")
 	return c
+}
+
+// Authenticated reports whether the client can call the GitHub API.
+func (c *Client) Authenticated() bool {
+	return c.rest != nil
 }
 
 // repoResponse holds the fields we care about from GET /repos/{owner}/{repo}.
