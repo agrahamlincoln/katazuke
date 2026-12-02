@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	gosync "sync"
+
+	"github.com/agrahamlincoln/katazuke/pkg/git"
 )
 
 // mockGitOps implements GitOps for testing.
@@ -43,6 +45,9 @@ type mockGitOps struct {
 	mergeAbortErr    error
 	revListCount     int
 	revListCountErr  error
+	worktrees        []git.Worktree
+	worktreesErr     error
+	cleanByPath      map[string]bool
 
 	// Track calls for verification.
 	fetchCalls        []string
@@ -56,6 +61,8 @@ type mockGitOps struct {
 	resetMergeCalls   int
 	rebaseAbortCalls  int
 	mergeAbortCalls   int
+	pullPaths         []string
+	pruneCalls        int
 }
 
 func (m *mockGitOps) Fetch(repoPath, _ string) error {
@@ -65,9 +72,12 @@ func (m *mockGitOps) Fetch(repoPath, _ string) error {
 	return m.fetchErr
 }
 
-func (m *mockGitOps) IsClean(_ string) (bool, error) {
+func (m *mockGitOps) IsClean(path string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if clean, ok := m.cleanByPath[path]; ok {
+		return clean, nil
+	}
 	return m.isClean, m.isCleanErr
 }
 
@@ -89,10 +99,11 @@ func (m *mockGitOps) HasRemote(_, _ string) bool {
 	return m.hasRemote
 }
 
-func (m *mockGitOps) Pull(_, strategy string) error {
+func (m *mockGitOps) Pull(path, strategy string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pullCalls = append(m.pullCalls, strategy)
+	m.pullPaths = append(m.pullPaths, path)
 	return m.pullErr
 }
 
@@ -175,6 +186,20 @@ func (m *mockGitOps) RevListCount(_, spec string) (int, error) {
 	defer m.mu.Unlock()
 	m.revListCountCalls = append(m.revListCountCalls, spec)
 	return m.revListCount, m.revListCountErr
+}
+
+func (m *mockGitOps) Worktrees(_ string) ([]git.Worktree, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.worktrees, m.worktreesErr
+}
+
+func (m *mockGitOps) PruneWorktrees(_ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruneCalls++
+	m.worktrees = slices.DeleteFunc(m.worktrees, func(w git.Worktree) bool { return w.Prunable })
+	return nil
 }
 
 func defaultMock() *mockGitOps {
@@ -1084,5 +1109,92 @@ func TestAll_DirtyNothingToStashSkipsConflictCheck(t *testing.T) {
 	}
 	if len(mock.wouldConflictArgs) != 0 {
 		t.Errorf("no stash commit, so no conflict check expected; got %v", mock.wouldConflictArgs)
+	}
+}
+
+// defaultInWorktree returns a mock whose main checkout at /repos/project is
+// on current while main is checked out in the linked worktree wt.
+func defaultInWorktree(current string, wt git.Worktree) *mockGitOps {
+	mock := defaultMock()
+	mock.currentBranch = current
+	mock.revListCount = 2
+	wt.Branch = "main"
+	mock.worktrees = []git.Worktree{{Path: "/repos/project", Branch: current, Main: true}, wt}
+	return mock
+}
+
+func TestAll_DefaultBranchInWorktree(t *testing.T) {
+	const wtPath = "/repos/project/.wt/main"
+	tests := []struct {
+		name       string
+		current    string
+		merged     bool
+		wt         git.Worktree
+		wtClean    bool
+		dryRun     bool
+		wantStatus Status
+		wantPulls  []string
+		wantInMsg  string
+	}{
+		{name: "feature branch, clean worktree", current: "feat", wt: git.Worktree{Path: wtPath}, wtClean: true,
+			wantStatus: Synced, wantPulls: []string{wtPath}, wantInMsg: "2 commits in worktree .wt/main"},
+		{name: "merged branch, clean worktree", current: "feat", merged: true, wt: git.Worktree{Path: wtPath}, wtClean: true,
+			wantStatus: Synced, wantPulls: []string{wtPath}, wantInMsg: "in worktree .wt/main"},
+		{name: "detached HEAD, clean worktree", current: "", wt: git.Worktree{Path: wtPath}, wtClean: true,
+			wantStatus: Synced, wantPulls: []string{wtPath}, wantInMsg: "in worktree .wt/main"},
+		{name: "locked worktree", current: "feat", wt: git.Worktree{Path: wtPath, Locked: true}, wtClean: true,
+			wantStatus: Skipped, wantInMsg: "main is checked out in locked worktree .wt/main"},
+		{name: "worktree with changes", current: "feat", wt: git.Worktree{Path: wtPath},
+			wantStatus: Skipped, wantInMsg: "main is checked out in worktree .wt/main, which has uncommitted changes"},
+		{name: "dry run", current: "feat", wt: git.Worktree{Path: wtPath}, wtClean: true, dryRun: true,
+			wantStatus: Skipped, wantInMsg: "would pull, 2 commits behind, in worktree .wt/main (dry run)"},
+		{name: "worktree outside the repo", current: "feat", wt: git.Worktree{Path: "/elsewhere/main"}, wtClean: true,
+			wantStatus: Synced, wantPulls: []string{"/elsewhere/main"}, wantInMsg: "in worktree /elsewhere/main"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := defaultInWorktree(tt.current, tt.wt)
+			mock.isMerged = tt.merged
+			mock.cleanByPath = map[string]bool{tt.wt.Path: tt.wtClean}
+			opts := Options{Strategy: "rebase", AutoStash: true, SwitchMergedBranch: true, DryRun: tt.dryRun}
+
+			r := All([]string{"/repos/project"}, opts, mock, 1, nil)[0]
+
+			if r.Status != tt.wantStatus || !strings.Contains(r.Message, tt.wantInMsg) {
+				t.Errorf("got %s %q, want %s containing %q", r.Status, r.Message, tt.wantStatus, tt.wantInMsg)
+			}
+			if !slices.Equal(mock.pullPaths, tt.wantPulls) {
+				t.Errorf("pulls in %v, want %v", mock.pullPaths, tt.wantPulls)
+			}
+			if len(mock.checkoutCalls) != 0 {
+				t.Errorf("must not try to check out main in the main checkout: %v", mock.checkoutCalls)
+			}
+		})
+	}
+}
+
+// A worktree whose directory is gone still claims the default branch;
+// pruning it lets the usual switch go ahead.
+func TestAll_DefaultBranchInMissingWorktree(t *testing.T) {
+	mock := defaultInWorktree("feat", git.Worktree{Path: "/gone/main", Prunable: true})
+	mock.isMerged = true
+	opts := Options{Strategy: "rebase", SwitchMergedBranch: true}
+
+	r := All([]string{"/repos/project"}, opts, mock, 1, nil)[0]
+
+	if mock.pruneCalls != 1 {
+		t.Errorf("prune calls = %d, want 1", mock.pruneCalls)
+	}
+	if r.Status != Switched || !slices.Equal(mock.checkoutCalls, []string{"main"}) {
+		t.Errorf("got %s %q, checkouts %v; want a switch to main", r.Status, r.Message, mock.checkoutCalls)
+	}
+}
+
+func TestAll_DryRunDoesNotPrune(t *testing.T) {
+	mock := defaultInWorktree("feat", git.Worktree{Path: "/gone/main", Prunable: true})
+	mock.isMerged = true
+	All([]string{"/repos/project"}, Options{Strategy: "rebase", SwitchMergedBranch: true, DryRun: true}, mock, 1, nil)
+	if mock.pruneCalls != 0 {
+		t.Errorf("dry run pruned %d times", mock.pruneCalls)
 	}
 }

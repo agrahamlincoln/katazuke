@@ -1107,3 +1107,96 @@ func TestGitReason(t *testing.T) {
 		})
 	}
 }
+
+func TestWorktrees(t *testing.T) {
+	repo := helpers.NewTestRepo(t, "wt")
+	dir := t.TempDir()
+	add := func(args ...string) {
+		t.Helper()
+		if out, err := gitCmd(repo.Path, append([]string{"worktree", "add", "-q"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("worktree add %v: %v\n%s", args, err, out)
+		}
+	}
+	feature := filepath.Join(dir, "feature")
+	add("-b", "feature", feature)
+	detached := filepath.Join(dir, "detached")
+	add("--detach", detached)
+	locked := filepath.Join(dir, "locked wt")
+	add("-b", "busy", locked)
+	if out, err := gitCmd(repo.Path, "worktree", "lock", "--reason", "in use: see\nnotes", locked).CombinedOutput(); err != nil {
+		t.Fatalf("lock: %v\n%s", err, out)
+	}
+	gone := filepath.Join(dir, "gone")
+	add("-b", "gone-branch", gone)
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := git.Worktrees(repo.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range got {
+		got[i].Head = "" // SHAs vary per run
+	}
+	resolve := func(p string) string {
+		r, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return p // removed directories cannot be resolved
+		}
+		return r
+	}
+	want := []git.Worktree{
+		{Path: resolve(repo.Path), Branch: "main", Main: true},
+		// git lists linked worktrees sorted by path.
+		{Path: resolve(detached)},
+		{Path: resolve(feature), Branch: "feature"},
+		{Path: filepath.Join(resolve(dir), "gone"), Branch: "gone-branch", Prunable: true},
+		{Path: resolve(locked), Branch: "busy", Locked: true, LockReason: "in use: see\nnotes"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Worktrees:\n got %+v\nwant %+v", got, want)
+	}
+
+	if git.IsLinkedWorktree(repo.Path) {
+		t.Error("main working tree reported as linked")
+	}
+	if !git.IsLinkedWorktree(feature) {
+		t.Error("linked worktree not detected")
+	}
+}
+
+// A worktree added inside the working tree is a separate checkout, not
+// untracked content of this one.
+func TestIsCleanIgnoresNestedWorktrees(t *testing.T) {
+	newRepo := func(t *testing.T) *helpers.TestRepo {
+		t.Helper()
+		repo := helpers.NewTestRepo(t, "nested")
+		for _, name := range []string{"a", "b"} {
+			if out, err := gitCmd(repo.Path, "worktree", "add", "-q", "-b", name, filepath.Join(".tools", "wts", name)).CombinedOutput(); err != nil {
+				t.Fatalf("worktree add: %v\n%s", err, out)
+			}
+		}
+		return repo
+	}
+	tests := []struct {
+		name  string
+		setup func(repo *helpers.TestRepo)
+		want  bool
+	}{
+		{name: "only nested worktrees", setup: func(*helpers.TestRepo) {}, want: true},
+		{name: "untracked file beside them", setup: func(r *helpers.TestRepo) { r.WriteFile(".tools/notes.txt", "x") }},
+		{name: "modified tracked file", setup: func(r *helpers.TestRepo) { r.WriteFile("README.md", "changed") }},
+		{name: "changes inside a nested worktree", setup: func(r *helpers.TestRepo) { r.WriteFile(".tools/wts/a/new.txt", "x") }, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newRepo(t)
+			tt.setup(repo)
+			got, err := git.IsClean(repo.Path)
+			if err != nil || got != tt.want {
+				t.Errorf("IsClean = %v, %v; want %v", got, err, tt.want)
+			}
+		})
+	}
+}

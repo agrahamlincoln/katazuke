@@ -185,3 +185,35 @@ func TestScanEmptyIndex(t *testing.T) {
 		t.Fatalf("expected 1 repo, got %d: %v", len(repos), repos)
 	}
 }
+
+// A linked worktree shares its parent's branches and refs, so scanning it
+// as a repository of its own would act on the same repository twice.
+func TestScanSkipsLinkedWorktrees(t *testing.T) {
+	for _, withIndex := range []bool{false, true} {
+		root := t.TempDir()
+		parent := filepath.Join(root, "parent")
+		initRepo(t, parent)
+		cmd := exec.Command("git", "-c", "user.name=T", "-c", "user.email=t@example.com",
+			"commit", "-q", "--allow-empty", "-m", "init")
+		cmd.Dir = parent
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("commit: %v\n%s", err, out)
+		}
+		cmd = exec.Command("git", "worktree", "add", "-q", "-b", "side", filepath.Join(root, "parent-wt")) // #nosec G204 -- test-controlled path
+		cmd.Dir = parent
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("worktree add: %v\n%s", err, out)
+		}
+		if withIndex {
+			writeFile(t, filepath.Join(root, ".katazuke"), []byte("groups: []\n"))
+		}
+
+		repos, err := scanner.Scan(root, scanner.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(repos) != 1 || filepath.Base(repos[0]) != "parent" {
+			t.Errorf("index=%v: Scan = %v, want only parent", withIndex, repos)
+		}
+	}
+}

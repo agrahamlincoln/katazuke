@@ -63,7 +63,13 @@ func TestPrintDashboard_AllSections(t *testing.T) {
 			StaleByRepo: []audit.RepoBranchCount{{RepoName: "cli", Count: 1}},
 		},
 		NonGitDirs: []audit.NonRepoDir{{Name: "scratch", Size: 2048, FileCount: 7}},
-		StaleDays:  45,
+		Worktrees: []audit.WorktreeWork{
+			{Repo: "api", RepoPath: "/p/api", Path: "/p/api/.wt/fix", Branch: "fix", Uncommitted: 2},
+			{Repo: "web", RepoPath: "/p/web", Path: "/tmp/web-spike", Unpushed: 1, Uncommitted: 1,
+				Locked: true, LockReason: "busy elsewhere"},
+			{Repo: "cli", RepoPath: "/p/cli", Path: "/p/cli-wt", Branch: "try", Unpushed: 3, Locked: true},
+		},
+		StaleDays: 45,
 	}
 
 	want := `
@@ -94,7 +100,13 @@ Non-Git Directories (1 found):
   scratch                2.0 KB  7 files
   (run: katazuke audit --non-git for details)
 
-7 actionable items found.
+Worktrees:
+  !!   3 hold work found nowhere else
+         api: .wt/fix (fix): 2 uncommitted files
+         web: /tmp/web-spike (detached): 1 uncommitted file, 1 unpushed commit, locked: busy elsewhere
+         cli: /p/cli-wt (try): 3 unpushed commits, locked
+
+8 actionable items found.
 `
 	if got := captureStdout(t, func() { printDashboard(r) }); got != want {
 		t.Errorf("printDashboard output mismatch\n--- got ---\n%s\n--- want ---\n%s", got, want)

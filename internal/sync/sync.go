@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/agrahamlincoln/katazuke/internal/parallel"
+	// Imported under another name: GitOps parameters are named git.
+	gitpkg "github.com/agrahamlincoln/katazuke/pkg/git"
 )
 
 // Status represents the outcome of syncing a single repository.
@@ -80,6 +84,8 @@ type GitOps interface {
 	StashCreate(repoPath string) (string, error)
 	WouldConflict(repoPath, ours, theirs string) (bool, error)
 	ResetMerge(repoPath string) error
+	Worktrees(repoPath string) ([]gitpkg.Worktree, error)
+	PruneWorktrees(repoPath string) error
 	RebaseAbort(repoPath string) error
 	MergeAbort(repoPath string) error
 	RevListCount(repoPath, spec string) (int, error)
@@ -141,6 +147,12 @@ func syncOne(repoPath string, opts Options, git GitOps) Result {
 		return result
 	}
 
+	if currentBranch != defaultBranch {
+		if r, handled := syncDefaultElsewhere(repoPath, repoName, defaultBranch, opts, git); handled {
+			return r
+		}
+	}
+
 	if currentBranch == "" {
 		return syncDetachedHEAD(repoPath, repoName, defaultBranch, opts, git)
 	}
@@ -161,6 +173,70 @@ func syncOne(repoPath string, opts Options, git GitOps) Result {
 		return syncClean(repoPath, repoName, defaultBranch, opts, git)
 	}
 	return syncDirty(repoPath, repoName, defaultBranch, opts, git)
+}
+
+// syncDefaultElsewhere handles a default branch checked out in a linked
+// worktree, which stops the main checkout from switching to it. The
+// branch is updated in that worktree instead, if nobody is using it. A
+// worktree whose directory is gone is pruned so the usual path can run.
+// handled is false when the usual path should run.
+func syncDefaultElsewhere(repoPath, repoName, defaultBranch string, opts Options, git GitOps) (result Result, handled bool) {
+	worktrees, err := git.Worktrees(repoPath)
+	if err != nil {
+		slog.Debug("could not list worktrees", "repo", repoName, "error", err)
+		return Result{}, false
+	}
+	idx := slices.IndexFunc(worktrees, func(w gitpkg.Worktree) bool {
+		return !w.Main && w.Branch == defaultBranch
+	})
+	if idx < 0 {
+		return Result{}, false
+	}
+	wt := worktrees[idx]
+	if wt.Prunable {
+		if !opts.DryRun {
+			if pruneErr := git.PruneWorktrees(repoPath); pruneErr != nil {
+				slog.Debug("could not prune worktrees", "repo", repoName, "error", pruneErr)
+			}
+		}
+		return Result{}, false
+	}
+
+	where := displayPath(repoPath, wt.Path)
+	result = Result{RepoPath: repoPath, RepoName: repoName, Status: Skipped}
+	if wt.Locked {
+		result.Message = fmt.Sprintf("%s is checked out in locked worktree %s; left as-is", defaultBranch, where)
+		return result, true
+	}
+	clean, err := git.IsClean(wt.Path)
+	if err != nil {
+		result.Status = Failed
+		result.Message = fmt.Sprintf("could not check worktree %s: %v", where, err)
+		return result, true
+	}
+	if !clean {
+		result.Message = fmt.Sprintf("%s is checked out in worktree %s, which has uncommitted changes", defaultBranch, where)
+		return result, true
+	}
+
+	result = syncClean(wt.Path, repoName, defaultBranch, opts, git)
+	result.RepoPath = repoPath
+	switch {
+	case result.Status == Skipped && opts.DryRun:
+		result.Message = strings.TrimSuffix(result.Message, " (dry run)") + ", in worktree " + where + " (dry run)"
+	case result.Message != "":
+		result.Message += " in worktree " + where
+	}
+	return result, true
+}
+
+// displayPath shows path relative to the repository when it lies inside it.
+func displayPath(repoPath, path string) string {
+	rel, err := filepath.Rel(repoPath, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return path
+	}
+	return rel
 }
 
 func syncDetachedHEAD(repoPath, repoName, defaultBranch string, opts Options, git GitOps) Result {

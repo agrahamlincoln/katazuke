@@ -88,6 +88,11 @@ func (c *AuditCmd) runDashboard(globals *CLI) error {
 		branchResult, branchErr = analyzeBranches(repos, staleDays, workers)
 	})
 
+	var worktrees []audit.WorktreeWork
+	wg.Go(func() {
+		worktrees = audit.FindWorktreeWork(repos, workers)
+	})
+
 	if !isLocal {
 		wg.Go(func() {
 			nonGitDirs, nonGitErr = audit.FindNonRepoDirs(projectsDir, audit.Options{
@@ -112,6 +117,7 @@ func (c *AuditCmd) runDashboard(globals *CLI) error {
 		HealthDetails: healthResults,
 		Branches:      branchResult,
 		NonGitDirs:    nonGitDirs,
+		Worktrees:     worktrees,
 		StaleDays:     staleDays,
 	}
 
@@ -185,6 +191,7 @@ func printDashboard(r audit.DashboardResult) {
 	actionable := printHealthSection(r.RepoHealth, audit.ReposByBucket(r.HealthDetails))
 	actionable += printBranchSection(r.Branches, r.StaleDays)
 	actionable += printNonGitSection(r.NonGitDirs)
+	actionable += printWorktreeSection(r.Worktrees)
 
 	fmt.Println()
 	if actionable > 0 {
@@ -333,6 +340,48 @@ func printNonGitSection(dirs []audit.NonRepoDir) int {
 	}
 	fmt.Printf("  %s\n", dim.Sprint("(run: katazuke audit --non-git for details)"))
 	return 1
+}
+
+// printWorktreeSection lists linked worktrees holding work that exists
+// nowhere else, which removing them by hand would lose.
+func printWorktreeSection(worktrees []audit.WorktreeWork) int {
+	if len(worktrees) == 0 {
+		return 0
+	}
+	fmt.Printf("\n%s\n", bold.Sprint("Worktrees:"))
+	fmt.Printf("  %s %3d hold work found nowhere else\n", yellow.Sprint("!!"), len(worktrees))
+	lines := make([]string, len(worktrees))
+	for i, w := range worktrees {
+		lines[i] = worktreeLine(w)
+	}
+	printDetailLines(lines)
+	return 1
+}
+
+func worktreeLine(w audit.WorktreeWork) string {
+	path := w.Path
+	if rel, err := filepath.Rel(w.RepoPath, w.Path); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+		path = rel
+	}
+	branch := w.Branch
+	if branch == "" {
+		branch = "detached"
+	}
+	var parts []string
+	if w.Uncommitted > 0 {
+		parts = append(parts, fmt.Sprintf("%d uncommitted %s", w.Uncommitted, plural(w.Uncommitted, "file", "files")))
+	}
+	if w.Unpushed > 0 {
+		parts = append(parts, fmt.Sprintf("%d unpushed %s", w.Unpushed, plural(w.Unpushed, "commit", "commits")))
+	}
+	if w.Locked {
+		lock := "locked"
+		if w.LockReason != "" {
+			lock += ": " + truncate(strings.ReplaceAll(w.LockReason, "\n", " "), maxCommitSummaryLen)
+		}
+		parts = append(parts, lock)
+	}
+	return fmt.Sprintf("%s: %s (%s): %s", w.Repo, path, branch, strings.Join(parts, ", "))
 }
 
 func (c *AuditCmd) runNonGit(globals *CLI) error {

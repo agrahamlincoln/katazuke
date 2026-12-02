@@ -198,6 +198,9 @@ func printMergedSummary(merged []branches.MergedBranch) {
 			age := formatAge(m.LastCommit)
 			prInfo := mergedPRSuffix(m)
 			fmt.Printf("    %s  %s\n", m.Branch, dim.Sprintf("(%s%s)", age, prInfo))
+			if m.Worktree != "" {
+				fmt.Printf("      %s\n", dim.Sprintf("checked out in worktree %s", m.Worktree))
+			}
 		}
 	}
 	fmt.Println()
@@ -291,6 +294,9 @@ type branchToDelete struct {
 	// of -d. Required for squash-merged branches that git does not
 	// recognize as merged, and for stale branches.
 	forceLocal bool
+	// worktree is the linked worktree that has the branch checked out.
+	// It is removed before the branch.
+	worktree string
 }
 
 // deleteBranches deletes branches locally and optionally their remote
@@ -302,6 +308,18 @@ func deleteBranches(toDelete []branchToDelete, deleteRemote bool, ol *oplog.Logg
 	var remoteFailed []string
 	remoteDeleted := 0
 	total := len(toDelete)
+
+	// A worktree whose directory is gone still holds its branch, and git
+	// refuses to delete it until the record is pruned.
+	pruned := map[string]bool{}
+	for _, b := range toDelete {
+		if !pruned[b.repoPath] {
+			pruned[b.repoPath] = true
+			if err := git.PruneWorktrees(b.repoPath); err != nil {
+				slog.Debug("could not prune worktrees", "repo", b.repoName, "error", err)
+			}
+		}
+	}
 
 	for i, b := range toDelete {
 		fmt.Print(clearLine)
@@ -339,12 +357,24 @@ func deleteBranch(b branchToDelete, deleteRemote bool, ol *oplog.Logger) (localO
 	}
 	remoteURL, _ := git.RemoteURL(b.repoPath, "origin")
 
+	if b.worktree != "" {
+		slog.Debug("removing worktree", "repo", b.repoName, "branch", b.branch, "worktree", b.worktree)
+		if err := git.RemoveWorktree(b.repoPath, b.worktree); err != nil {
+			fmt.Printf("  %s %s: %s (%v)\n", red.Sprint("[fail]"), b.repoName, b.branch, err)
+			return false, false, true
+		}
+	}
+
 	slog.Debug("deleting branch", "repo", b.repoName, "branch", b.branch)
 	if err := git.DeleteLocalBranch(b.repoPath, b.branch, b.forceLocal); err != nil {
 		fmt.Printf("  %s %s: %s (%v)\n", red.Sprint("[fail]"), b.repoName, b.branch, err)
 		return false, false, true
 	}
-	fmt.Printf("  %s %s: %s\n", green.Sprint("[deleted]"), b.repoName, b.branch)
+	if b.worktree != "" {
+		fmt.Printf("  %s %s: %s (and its worktree)\n", green.Sprint("[deleted]"), b.repoName, b.branch)
+	} else {
+		fmt.Printf("  %s %s: %s\n", green.Sprint("[deleted]"), b.repoName, b.branch)
+	}
 
 	remoteOK = true
 	if deleteRemote && b.hasRemote && b.canDeleteRemote {
@@ -422,6 +452,7 @@ func deleteSelectedBranches(selected []branches.MergedBranch, deleteRemote bool,
 			hasRemote:       m.HasRemote,
 			canDeleteRemote: true,
 			forceLocal:      m.ForceDelete,
+			worktree:        m.Worktree,
 		}
 	}
 	return deleteBranches(toDelete, deleteRemote, ol)

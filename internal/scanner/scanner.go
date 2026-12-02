@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,7 +105,7 @@ func scanWithIndex(dir string, idx IndexFile, opts Options, visited map[string]b
 			continue
 		}
 		child := filepath.Join(dir, name)
-		if git.IsRepo(child) {
+		if isRepoRoot(child) {
 			*repos = append(*repos, child)
 		}
 	}
@@ -128,11 +129,25 @@ func scanFlat(dir string, opts Options, repos *[]string) error {
 			continue
 		}
 		child := filepath.Join(dir, name)
-		if git.IsRepo(child) {
+		if isRepoRoot(child) {
 			*repos = append(*repos, child)
 		}
 	}
 	return nil
+}
+
+// isRepoRoot reports whether dir is a repository's main working tree. A
+// linked worktree is part of the repository it was added from, so it is
+// covered there and not scanned again.
+func isRepoRoot(dir string) bool {
+	if !git.IsRepo(dir) {
+		return false
+	}
+	if git.IsLinkedWorktree(dir) {
+		slog.Debug("skipping linked worktree", "path", dir)
+		return false
+	}
+	return true
 }
 
 // LoadIndex loads and validates a .katazuke file from the given directory.

@@ -40,6 +40,9 @@ type MergedBranch struct {
 	MergeCommitSHA string
 	// MergeMethod is "merge", "squash", or "" if unknown.
 	MergeMethod string
+	// Worktree is the path of the clean, unlocked linked worktree that has
+	// the branch checked out, or "". Deleting the branch removes it first.
+	Worktree string
 }
 
 // FindMerged scans the given repositories and returns branches that have been
@@ -155,6 +158,10 @@ func findMergedInRepo(repoPath string, detector *merge.Detector) []MergedBranch 
 		if d.Name == scan.defaultBranch || d.Name == scan.currentBranch {
 			continue
 		}
+		worktree, ok := removableWorktree(scan, d.Name)
+		if !ok {
+			continue
+		}
 
 		commitDate, err := git.CommitDate(repoPath, d.Name)
 		if err != nil {
@@ -178,6 +185,7 @@ func findMergedInRepo(repoPath string, detector *merge.Detector) []MergedBranch 
 			PRNumber:       d.PRNumber,
 			PRMergedAt:     d.PRMergedAt,
 			MergeCommitSHA: d.MergeCommitSHA,
+			Worktree:       worktree,
 		})
 	}
 
@@ -192,6 +200,29 @@ type repoBranchScan struct {
 	currentBranch string // empty on a detached HEAD
 	candidates    []string
 	merged        []merge.DetectedBranch
+	// worktrees maps each branch checked out in a linked worktree whose
+	// directory still exists to that worktree.
+	worktrees map[string]git.Worktree
+}
+
+// removableWorktree returns the path of the linked worktree that has a
+// merged branch checked out, if any. ok is false when the worktree is in
+// use: locked by its owner, or holding uncommitted changes.
+func removableWorktree(scan repoBranchScan, branch string) (path string, ok bool) {
+	wt, inWorktree := scan.worktrees[branch]
+	if !inWorktree {
+		return "", true
+	}
+	if wt.Locked {
+		slog.Debug("skipping branch in locked worktree", "repo", scan.name, "branch", branch, "worktree", wt.Path)
+		return "", false
+	}
+	clean, err := git.IsClean(wt.Path)
+	if err != nil || !clean {
+		slog.Debug("skipping branch in worktree with changes", "repo", scan.name, "branch", branch, "worktree", wt.Path, "error", err)
+		return "", false
+	}
+	return wt.Path, true
 }
 
 // scanRepoBranches resolves a repo's default and current branch, lists the
@@ -217,6 +248,19 @@ func scanRepoBranches(repoPath string, detector *merge.Detector) (repoBranchScan
 
 	if scan.currentBranch == "" {
 		slog.Debug("repo has detached HEAD, no branch to exclude", "repo", scan.name)
+	}
+
+	worktrees, err := git.Worktrees(repoPath)
+	if err != nil {
+		slog.Warn("skipping repo: could not list worktrees",
+			"repo", scan.name, "error", err)
+		return scan, false
+	}
+	scan.worktrees = map[string]git.Worktree{}
+	for _, wt := range worktrees {
+		if !wt.Main && !wt.Prunable && wt.Branch != "" {
+			scan.worktrees[wt.Branch] = wt
+		}
 	}
 
 	allBranches, err := git.ListBranches(repoPath)
@@ -260,6 +304,9 @@ func (m MergedBranch) Label() string {
 		}
 	} else if m.ForceDelete {
 		label += " [merged]"
+	}
+	if m.Worktree != "" {
+		label += " [removes worktree " + m.Worktree + "]"
 	}
 	return label
 }

@@ -55,6 +55,7 @@ type DashboardResult struct {
 	HealthDetails []RepoHealth
 	Branches      BranchSummary
 	NonGitDirs    []NonRepoDir
+	Worktrees     []WorktreeWork
 	StaleDays     int
 }
 

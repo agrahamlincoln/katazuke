@@ -91,6 +91,16 @@ func (r *RealGitOps) ResetMerge(repoPath string) error {
 	return git.ResetMerge(repoPath)
 }
 
+// Worktrees lists the repository's working trees.
+func (r *RealGitOps) Worktrees(repoPath string) ([]git.Worktree, error) {
+	return git.Worktrees(repoPath)
+}
+
+// PruneWorktrees drops records of worktrees whose directories are gone.
+func (r *RealGitOps) PruneWorktrees(repoPath string) error {
+	return git.PruneWorktrees(repoPath)
+}
+
 // StashPop applies and removes the most recent stash entry.
 func (r *RealGitOps) StashPop(repoPath string) error {
 	return git.StashPop(repoPath)

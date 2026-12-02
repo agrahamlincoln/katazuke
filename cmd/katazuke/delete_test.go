@@ -197,3 +197,51 @@ func readDeleteOps(t *testing.T, dir string) []loggedDelete {
 	}
 	return ops
 }
+
+func TestDeleteBranchesWithWorktrees(t *testing.T) {
+	setStdoutProfile(t, colorprofile.NoTTY)
+	repo := helpers.NewTestRepo(t, "repo")
+	wtDir := t.TempDir()
+	for _, b := range []string{"in-worktree", "gone-worktree", "changed-since-scan"} {
+		repo.CreateBranch(b)
+		repo.Checkout("main")
+		gitIn(t, repo.Path, "worktree", "add", "-q", filepath.Join(wtDir, b), b)
+	}
+	if err := os.RemoveAll(filepath.Join(wtDir, "gone-worktree")); err != nil {
+		t.Fatal(err)
+	}
+	// Work appears after the scan offered the worktree for removal.
+	if err := os.WriteFile(filepath.Join(wtDir, "changed-since-scan", "new.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	toDelete := []branchToDelete{
+		{repoPath: repo.Path, repoName: "repo", branch: "in-worktree", worktree: filepath.Join(wtDir, "in-worktree")},
+		{repoPath: repo.Path, repoName: "repo", branch: "gone-worktree"},
+		{repoPath: repo.Path, repoName: "repo", branch: "changed-since-scan", worktree: filepath.Join(wtDir, "changed-since-scan")},
+	}
+	var runErr error
+	out := captureStdout(t, func() { runErr = deleteBranches(toDelete, false, nil) })
+
+	wantLines := []string{
+		"  [deleted] repo: in-worktree (and its worktree)",
+		"  [deleted] repo: gone-worktree",
+		"  [fail] repo: changed-since-scan",
+		"Deleted 2 branch(es).",
+	}
+	if got := deleteResultLines(out); !slices.Equal(got, wantLines) {
+		t.Errorf("output lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(wantLines, "\n"))
+	}
+	if runErr == nil {
+		t.Error("expected an error for the branch whose worktree changed")
+	}
+	if got, want := repo.Branches(), []string{"changed-since-scan", "main"}; !slices.Equal(got, want) {
+		t.Errorf("branches = %v, want %v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(wtDir, "changed-since-scan", "new.txt")); err != nil {
+		t.Errorf("work in the changed worktree must survive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wtDir, "in-worktree")); !os.IsNotExist(err) {
+		t.Errorf("removed worktree directory still exists: %v", err)
+	}
+}

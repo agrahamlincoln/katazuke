@@ -250,20 +250,94 @@ func UnpushedWork(repoPath string) ([]string, error) {
 // linkedWorktrees counts the repository's linked worktrees whose directory
 // still exists. Worktrees git marks prunable have nothing left to lose.
 func linkedWorktrees(repoPath string) (int, error) {
-	out, err := run(repoPath, "worktree", "list", "--porcelain")
+	worktrees, err := Worktrees(repoPath)
 	if err != nil {
 		return 0, err
 	}
 	count := 0
-	// Porcelain output is one blank-line-separated block per worktree,
-	// main worktree first.
-	for i, block := range strings.Split(out, "\n\n") {
-		if i == 0 || strings.Contains(block, "\nprunable") {
-			continue
+	for _, wt := range worktrees {
+		if !wt.Main && !wt.Prunable {
+			count++
 		}
-		count++
 	}
 	return count, nil
+}
+
+// PruneWorktrees removes git's records of worktrees whose directories no
+// longer exist. Locked worktrees are kept.
+func PruneWorktrees(repoPath string) error {
+	_, err := run(repoPath, "worktree", "prune")
+	return err
+}
+
+// RemoveWorktree deletes a linked worktree. Without force, git refuses
+// when the worktree is locked or has uncommitted or untracked files.
+func RemoveWorktree(repoPath, path string) error {
+	_, err := run(repoPath, "worktree", "remove", path)
+	return err
+}
+
+// Worktree is one working tree of a repository, as git worktree list
+// reports it.
+type Worktree struct {
+	Path string
+	Head string
+	// Branch is the checked-out branch's short name, empty when detached.
+	Branch string
+	// Main is true for the repository's main working tree.
+	Main       bool
+	Locked     bool
+	LockReason string
+	// Prunable is true when the worktree's directory no longer exists.
+	Prunable bool
+}
+
+// Worktrees lists the repository's working trees, main one first.
+func Worktrees(repoPath string) ([]Worktree, error) {
+	out, err := command(repoPath, "worktree", "list", "--porcelain", "-z").Output()
+	if err != nil {
+		return nil, &Error{Args: []string{"worktree", "list"}, Err: err}
+	}
+	var worktrees []Worktree
+	var cur *Worktree
+	// Each attribute ends in NUL and each worktree ends in an extra NUL.
+	for field := range strings.SplitSeq(string(out), "\x00") {
+		if field == "" {
+			cur = nil
+			continue
+		}
+		key, value, _ := strings.Cut(field, " ")
+		if key == "worktree" {
+			worktrees = append(worktrees, Worktree{Path: value, Main: len(worktrees) == 0})
+			cur = &worktrees[len(worktrees)-1]
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		switch key {
+		case "HEAD":
+			cur.Head = value
+		case "branch":
+			cur.Branch = strings.TrimPrefix(value, "refs/heads/")
+		case "locked":
+			cur.Locked, cur.LockReason = true, value
+		case "prunable":
+			cur.Prunable = true
+		}
+	}
+	return worktrees, nil
+}
+
+// IsLinkedWorktree reports whether path is a linked worktree of another
+// repository rather than a repository's main working tree.
+func IsLinkedWorktree(path string) bool {
+	out, err := run(path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	if err != nil {
+		return false
+	}
+	gitDir, commonDir, ok := strings.Cut(out, "\n")
+	return ok && gitDir != commonDir
 }
 
 func plural(n int, singular, pluralForm string) string {
@@ -345,12 +419,113 @@ func CommitDate(repoPath, branch string) (time.Time, error) {
 }
 
 // IsClean returns true if the working tree has no uncommitted changes.
+// Linked worktrees nested inside the working tree are separate checkouts,
+// so git's report of them as untracked directories is ignored.
 func IsClean(repoPath string) (bool, error) {
-	out, err := run(repoPath, "status", "--porcelain")
+	entries, err := statusEntries(repoPath)
 	if err != nil {
 		return false, err
 	}
-	return out == "", nil
+	if len(entries) == 0 {
+		return true, nil
+	}
+	var untrackedDirs []string
+	for _, e := range entries {
+		dir, ok := strings.CutPrefix(e, "?? ")
+		if !ok || !strings.HasSuffix(dir, "/") {
+			return false, nil
+		}
+		untrackedDirs = append(untrackedDirs, dir)
+	}
+	nested, err := nestedWorktrees(repoPath)
+	if err != nil || len(nested) == 0 {
+		return false, err
+	}
+	// Collapsed directories can hide other untracked files beside the
+	// worktrees; list them in full to tell the two apart.
+	entries, err = statusEntries(repoPath, append([]string{"-uall", "--"}, untrackedDirs...)...)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		path, _ := strings.CutPrefix(e, "?? ")
+		if !nested[strings.TrimSuffix(path, "/")] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// ChangedFiles counts the changed and untracked paths in the working tree.
+func ChangedFiles(repoPath string) (int, error) {
+	entries, err := statusEntries(repoPath)
+	return len(entries), err
+}
+
+// LocalOnlyCommits counts the commits on HEAD that no remote-tracking
+// branch and no other local branch contains: work that exists only in
+// this checkout. branch is HEAD's own branch, or "" when detached.
+func LocalOnlyCommits(repoPath, branch string) (int, error) {
+	args := []string{"rev-list", "--count", "HEAD", "--not", "--remotes"}
+	if branch != "" {
+		// --exclude applies to the --branches that follows it.
+		args = append(args, "--exclude="+branch)
+	}
+	out, err := run(repoPath, append(args, "--branches")...)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
+}
+
+// statusEntries returns git status --porcelain entries, unquoted.
+func statusEntries(repoPath string, extra ...string) ([]string, error) {
+	args := append([]string{"status", "--porcelain", "-z"}, extra...)
+	out, err := command(repoPath, args...).Output()
+	if err != nil {
+		return nil, &Error{Args: args, Err: err}
+	}
+	var entries []string
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		if entry != "" {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
+}
+
+// nestedWorktrees returns the paths, relative to the top of repoPath's
+// working tree, of linked worktrees that live inside it.
+func nestedWorktrees(repoPath string) (map[string]bool, error) {
+	top, err := run(repoPath, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, err
+	}
+	worktrees, err := Worktrees(repoPath)
+	if err != nil {
+		return nil, err
+	}
+	top = resolvePath(top)
+	nested := map[string]bool{}
+	for _, wt := range worktrees {
+		if wt.Main || wt.Prunable {
+			continue
+		}
+		rel, err := filepath.Rel(top, resolvePath(wt.Path))
+		if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") {
+			nested[filepath.ToSlash(rel)] = true
+		}
+	}
+	return nested, nil
+}
+
+// resolvePath follows symlinks so paths from different git commands
+// compare equal; it returns path unchanged when it cannot be resolved.
+func resolvePath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
 }
 
 // HasRemote returns true if the given remote exists.

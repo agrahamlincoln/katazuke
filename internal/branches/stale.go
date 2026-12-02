@@ -110,6 +110,10 @@ func findStaleInRepo(repoPath string, cutoff time.Time, detector *merge.Detector
 		if mergedSet[branch] {
 			continue
 		}
+		// A worktree that still has the branch checked out is in use.
+		if _, inWorktree := scan.worktrees[branch]; inWorktree {
+			continue
+		}
 		if sb, ok := staleBranchFor(repoPath, scan, branch, userEmail, cutoff); ok {
 			results = append(results, sb)
 		}
