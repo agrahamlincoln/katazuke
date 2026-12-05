@@ -57,6 +57,12 @@ The tool is **defensive by design**: detect when actual workflow differs from ex
 - **Unit tests**: Standard Go tests (`*_test.go`) alongside source
 - **E2E tests**: Build tag `e2e`, located in `test/e2e/`
 - **Test helpers**: `test/helpers/git.go` -- creates git repos with backdated commits for testing time-based thresholds without waiting
+- **Validate, don't assume.** katazuke deletes branches and rewrites working trees, so a wrong change loses work.
+  - Reproduce a bug with the real binary on scratch git fixtures before fixing it, and show before and after.
+  - Before a refactor, pin behavior with a characterization test run against the old code, then mutation-check the new tests.
+  - After a refactor, diff old and new binary output and end repo state on identical fresh fixtures. Isolate HOME so metrics and config stay untouched, and normalize nondeterministic order.
+  - Probe git behavior directly before relying on it (`merge-tree --write-tree` exits 1 for both conflicts and bad refs).
+  - Run check chains with `set -o pipefail`. A `| tail` once hid a lint failure.
 - **Key insight**: Use `CommitWithDate()` to test staleness thresholds
 
 ### Linting
