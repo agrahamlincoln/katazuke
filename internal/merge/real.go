@@ -24,3 +24,13 @@ func (RealGitChecker) IsAncestor(repoPath, ancestor, descendant string) (bool, e
 func (RealGitChecker) RemoteURL(repoPath, remote string) (string, error) {
 	return git.RemoteURL(repoPath, remote)
 }
+
+// HasCommit reports whether the commit exists in the local repository.
+func (RealGitChecker) HasCommit(repoPath, sha string) bool {
+	return git.HasCommit(repoPath, sha)
+}
+
+// FetchPullHead downloads a pull request's head commit from the remote.
+func (RealGitChecker) FetchPullHead(repoPath, remote string, number int) error {
+	return git.FetchPullHead(repoPath, remote, number)
+}

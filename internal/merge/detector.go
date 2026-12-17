@@ -37,12 +37,16 @@ type DetectedBranch struct {
 // GitChecker defines the git operations needed for merge detection.
 // RemoteURL is included because the detector needs it to determine the
 // GitHub owner/repo for API fallback on non-git-merged branches.
-// IsAncestor lets it confirm a merged PR contains the local commits.
+// IsAncestor lets it confirm a merged PR contains the local commits;
+// HasCommit and FetchPullHead let it obtain a PR head that no branch ref
+// reaches once GitHub deletes the PR branch.
 type GitChecker interface {
 	IsMerged(repoPath, branch, base string) (bool, error)
 	MergedBranches(repoPath, base string) ([]string, error)
 	RemoteURL(repoPath, remote string) (string, error)
 	IsAncestor(repoPath, ancestor, descendant string) (bool, error)
+	HasCommit(repoPath, sha string) bool
+	FetchPullHead(repoPath, remote string, number int) error
 }
 
 // PRChecker defines the GitHub API operations needed for merge detection.
@@ -195,6 +199,16 @@ func (d *Detector) prHeadContains(repoPath, branch string, info *github.PRInfo) 
 		slog.Debug("merged PR has no head SHA, not treating branch as merged",
 			"repo", repoPath, "branch", branch)
 		return false
+	}
+	if !d.git.HasCommit(repoPath, info.HeadSHA) && info.Number > 0 {
+		// Commits added to the PR on GitHub (Update branch, applied
+		// suggestions, bots) are unreachable from any ref after the PR
+		// branch is deleted, so an ordinary fetch never brings them down.
+		if err := d.git.FetchPullHead(repoPath, "origin", info.Number); err != nil {
+			slog.Debug("could not fetch merged PR head, not treating as merged",
+				"repo", repoPath, "branch", branch, "pr", info.Number, "error", err)
+			return false
+		}
 	}
 	contained, err := d.git.IsAncestor(repoPath, branch, info.HeadSHA)
 	if err != nil {

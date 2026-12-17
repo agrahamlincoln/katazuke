@@ -1200,3 +1200,41 @@ func TestIsCleanIgnoresNestedWorktrees(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchPullHead(t *testing.T) {
+	origin := helpers.NewTestRepo(t, "pull-origin")
+	origin.CreateBranch("feature")
+	origin.WriteFile("f.txt", "f")
+	origin.AddFile("f.txt")
+	origin.Commit("added on GitHub after the clone")
+	tip, err := git.RevParse(origin.Path, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := gitCmd(origin.Path, "update-ref", "refs/pull/7/head", tip).CombinedOutput(); err != nil {
+		t.Fatalf("update-ref: %v: %s", err, out)
+	}
+	origin.Checkout("main")
+	if out, err := gitCmd(origin.Path, "branch", "-D", "feature").CombinedOutput(); err != nil {
+		t.Fatalf("branch -D: %v: %s", err, out)
+	}
+
+	clone := t.TempDir()
+	if out, err := gitCmd(clone, "clone", "--no-local", origin.Path, "clone").CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v: %s", err, out)
+	}
+	clonePath := clone + "/clone"
+
+	if git.HasCommit(clonePath, tip) {
+		t.Fatal("HasCommit = true before fetching the PR head")
+	}
+	if err := git.FetchPullHead(clonePath, "origin", 7); err != nil {
+		t.Fatalf("FetchPullHead: %v", err)
+	}
+	if !git.HasCommit(clonePath, tip) {
+		t.Error("HasCommit = false after fetching the PR head")
+	}
+	if err := git.FetchPullHead(clonePath, "origin", 99); err == nil {
+		t.Error("FetchPullHead for a missing PR returned nil, want an error")
+	}
+}

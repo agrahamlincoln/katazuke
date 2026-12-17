@@ -20,6 +20,10 @@ type mockGitChecker struct {
 	// every other branch is contained, as when the tip equals the PR head.
 	notInPRHead map[string]bool
 	ancestorErr error
+	// headMissing makes HasCommit report false until FetchPullHead succeeds.
+	headMissing bool
+	fetchErr    error
+	fetchCalls  int
 
 	isMergedCalls  int
 	mergedBrCalls  int
@@ -46,6 +50,19 @@ func (m *mockGitChecker) IsAncestor(_, branch, _ string) (bool, error) {
 		return false, m.ancestorErr
 	}
 	return !m.notInPRHead[branch], nil
+}
+
+func (m *mockGitChecker) HasCommit(_, _ string) bool {
+	return !m.headMissing
+}
+
+func (m *mockGitChecker) FetchPullHead(_, _ string, _ int) error {
+	m.fetchCalls++
+	if m.fetchErr != nil {
+		return m.fetchErr
+	}
+	m.headMissing = false
+	return nil
 }
 
 type mockPRChecker struct {
@@ -380,5 +397,53 @@ func TestGitHubMergeRequiresPRHeadToContainBranch(t *testing.T) {
 				t.Errorf("MergedBranches = %v, want none", result)
 			}
 		})
+	}
+}
+
+func TestGitHubMergeFetchesMissingPRHead(t *testing.T) {
+	tests := []struct {
+		name       string
+		git        mockGitChecker
+		wantMerged bool
+	}{
+		{name: "fetched head contains branch", git: mockGitChecker{headMissing: true}, wantMerged: true},
+		{name: "fetched head lacks local commits", git: mockGitChecker{headMissing: true, notInPRHead: map[string]bool{"feature": true}}},
+		{name: "fetch fails", git: mockGitChecker{headMissing: true, fetchErr: fmt.Errorf("no such ref")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gitMock := tt.git
+			gitMock.remoteURL = "git@github.com:owner/repo.git"
+			prMock := &mockPRChecker{info: &github.PRInfo{State: github.PRStateMerged, HeadSHA: "head", Number: 7}}
+			d := merge.NewDetector(&gitMock, prMock)
+
+			merged, err := d.IsMerged("/repo", "feature", "main")
+			if err != nil {
+				t.Fatalf("IsMerged: unexpected error: %v", err)
+			}
+			if merged != tt.wantMerged {
+				t.Errorf("IsMerged = %v, want %v", merged, tt.wantMerged)
+			}
+			if gitMock.fetchCalls != 1 {
+				t.Errorf("FetchPullHead calls = %d, want 1", gitMock.fetchCalls)
+			}
+		})
+	}
+}
+
+func TestGitHubMergeSkipsFetchWhenPRHeadIsLocal(t *testing.T) {
+	gitMock := &mockGitChecker{remoteURL: "git@github.com:owner/repo.git"}
+	prMock := &mockPRChecker{info: &github.PRInfo{State: github.PRStateMerged, HeadSHA: "head", Number: 7}}
+	d := merge.NewDetector(gitMock, prMock)
+
+	merged, err := d.IsMerged("/repo", "feature", "main")
+	if err != nil {
+		t.Fatalf("IsMerged: unexpected error: %v", err)
+	}
+	if !merged {
+		t.Error("IsMerged = false, want true")
+	}
+	if gitMock.fetchCalls != 0 {
+		t.Errorf("FetchPullHead calls = %d, want 0", gitMock.fetchCalls)
 	}
 }

@@ -402,6 +402,20 @@ func IsAncestor(repoPath, ancestor, descendant string) (bool, error) {
 	return false, err
 }
 
+// HasCommit reports whether the commit object exists in the local repository.
+func HasCommit(repoPath, sha string) bool {
+	_, err := run(repoPath, "cat-file", "-e", sha+"^{commit}")
+	return err == nil
+}
+
+// FetchPullHead downloads the head commit of a GitHub pull request from the
+// given remote. GitHub keeps refs/pull/<n>/head after the PR's branch is
+// deleted, so this reaches commits no branch ref points at.
+func FetchPullHead(repoPath, remote string, number int) error {
+	_, err := run(repoPath, "fetch", "--quiet", remote, fmt.Sprintf("refs/pull/%d/head", number))
+	return err
+}
+
 // RevParse returns the full SHA of the given ref.
 func RevParse(repoPath, ref string) (string, error) {
 	return run(repoPath, "rev-parse", "--verify", ref)
